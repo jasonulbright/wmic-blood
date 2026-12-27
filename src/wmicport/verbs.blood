@@ -1,0 +1,198 @@
+namespace wmicport
+
+// The verbs that act on instances: call, set, create and delete. Non-interactive only. Arguments are
+// scalar CIM types. Output text follows render/method.rs and render/operation.rs.
+
+fn nls() -> str { "\r\r\n" }
+
+pub struct Plan { class: str, class_mode: bool, has_path: bool, path: str, selector: str, from_alias: bool, def_idx: i64 }
+
+
+/// The text WMIC prints for common HRESULTs when the status text service gives none.
+fn status_fallback(code: u32) -> str {
+    if code == 0x80041002 { "Not found" }
+    else if code == 0x80041003 { "Access denied" }
+    else if code == 0x80070005 { "Access is denied." }
+    else if code == 0x8004100E { "Invalid namespace" }
+    else if code == 0x80041010 { "Invalid class" }
+    else if code == 0x80041017 { "Invalid query" }
+    else if code == 0x80041008 { "Invalid parameter" }
+    else if code == 0x8004100C { "Not supported" }
+    else if code == 0x800706BA { "The RPC server is unavailable." }
+    else { "Unknown error" }
+}
+
+fn status_msg(code: u32) -> str needs { wmicport.Wmi } {
+    let t = Wmi.status_text(code.to_i32())
+    if t != "" { t } else { status_fallback(code) }
+}
+
+fn op_of(step: str, verb: Verb) -> str {
+    if step == "GetObject" || step == "GetMethod" { "class" }
+    else if step == "ExecMethod" { "method" }
+    else if step == "PutInstance" || step == "Put" { if verb is .Create { "create" } else { "update" } }
+    else if step == "SpawnInstance" { "create" }
+    else if step == "DeleteInstance" { "delete" }
+    else if step == "ConnectServer" { "connect" }
+    else { "query" }
+}
+
+fn op_start(verb: Verb, path: str) -> str {
+    if verb is .Set { "Updating property(s) of '${path}'${nls()}" } else { "Deleting instance ${path}${nls()}" }
+}
+
+fn op_done(verb: Verb, path: str, interactive: bool) -> str {
+    let out = ""
+    if !interactive || verb is .Delete { out.push(op_start(verb, path)) }
+    out.push(if verb is .Set { "Property(s) update successful.${nls()}" } else { "Instance deletion successful.${nls()}" })
+    out
+}
+
+/// A failure that came from WMI or from argument binding. `done_out` and `done_err` hold the output of
+/// the targets that finished before it.
+fn werr(e: WmiError, verb: Verb, target: str, shown: str, done_out: str, done_err: str) -> Live needs { wmicport.Wmi } {
+    match e {
+        .Input { code: code, what: what } => { return Live { status: code, out: "", err: "${what}${nls()}" } },
+        .Bad { what: what } => { return Live { status: 0xACB2, out: "", err: "${what}${nls()}" } },
+        .Hr { step: step, code: code } => {
+            let op = op_of(step, verb)
+            let err = "ERROR:${nls()}Description = ${status_msg(code.to_u32())}${nls()}"
+            let out = ""
+            if op == "method" {
+                out = "${done_out}Executing (${target})->${shown}()${nls()}"
+                err = "${done_err}${err}"
+            } else if op == "update" || op == "delete" {
+                out = "${done_out}${op_start(verb, target)}"
+            }
+            return Live { status: code.to_u32(), out: out, err: err }
+        },
+    }
+}
+
+fn crlf(text: str) -> str {
+    let units = wide(text.trim())
+    let out: Vec<u16> = Vec.new()
+    let prev: u16 = 0
+    for u in units {
+        if u == 10 && prev != 13 { out.push(13) }
+        out.push(u)
+        prev = u
+    }
+    to_text(out)
+}
+
+fn prop_text(r: Row, name: str) -> Option<str> {
+    for p in r.props {
+        if p.name == name {
+            match p.value.clone() { .Text { v: t } => { return .Some(t.clone()) }, _ => {} }
+        }
+    }
+    .None
+}
+
+/// The `__PATH` of every instance that the plan selects.
+fn select_paths(ns: str, plan: Plan) -> Vec<str> needs { wmicport.Wmi } fails { WmiError } {
+    let out: Vec<str> = Vec.new()
+    if plan.has_path { out.push(plan.path.clone()); return out }
+    let wql = "SELECT __PATH FROM ${plan.class}"
+    if plan.selector != "" { wql.push(" WHERE ${plan.selector}") }
+    for r in Wmi.query(ns, wql)? {
+        match prop_text(r.clone(), "__PATH") { .Some(t) => { out.push(t.clone()) }, .None => {} }
+    }
+    out
+}
+
+pub fn run_call(c: Command, ns: str, plan: Plan, store: AliasStore) -> Live needs { wmicport.Wmi } {
+    let requested: Vec<u16> = match c.method.clone() { .Some(m) => m.clone(), .None => { return Live { status: 44002, out: "", err: "Incomplete Command.${nls()}" } } }
+    let method = to_text(requested.clone())
+    let shown = method.clone()
+    let verb_def: Option<AVerb> = .None
+    if plan.def_idx >= 0 {
+        for v in store.defs[plan.def_idx.to_u64()].verbs.clone() {
+            if eq_cli(requested.clone(), v.name.clone()) {
+                if v.vtype == 2 { return Live { status: 0xB7D0, out: "", err: "Derived alias verbs are not supported.${nls()}" } }
+                verb_def = .Some(v.clone())
+                if eq_ic(requested.clone(), v.name.clone()) { method = v.derivation.clone() }
+                if v.vtype == 0 { shown = v.name.clone() }
+            }
+        }
+    }
+    let info = try { Wmi.method_info(ns, plan.class.clone(), method.clone())? } catch { e => { return werr(e.clone(), Verb.Call, plan.class.clone(), shown.clone(), "", "") } }
+    if !info.found {
+        let code: u32 = if plan.from_alias { 0xABFD } else { 0xABFC }
+        let msg = if plan.from_alias { "Invalid alias verb." } else { "Invalid class method." }
+        return Live { status: code, out: "", err: "${to_text(requested.clone())} - ${msg}${nls()}" }
+    }
+    let raw_args = if c.raw_arguments.len() == 0 { c.arguments.clone() } else { c.raw_arguments.clone() }
+    let args: Vec<Arg> = Vec.new()
+    let i: u64 = 0
+    for a in raw_args {
+        let n = named_argument(a.clone())
+        if n.found {
+            args.push(Arg { name: to_text(n.name.clone()), text: to_text(n.value.clone()), named: true })
+        } else {
+            let pname = ""
+            match verb_def.clone() { .Some(v) => { if i < v.params.len() { pname = v.params[i].para_id.clone() } }, .None => {} }
+            if pname == "" { return Live { status: 0x80041005, out: "", err: "Type mismatch${nls()}" } }
+            args.push(Arg { name: pname, text: to_text(a.clone()), named: false })
+        }
+        i += 1
+    }
+    let targets: Vec<str> = Vec.new()
+    if info.is_static || plan.class_mode {
+        targets.push(plan.class.clone())
+    } else {
+        let paths = try { select_paths(ns, plan.clone())? } catch { e => { return werr(e.clone(), Verb.Call, plan.class.clone(), shown.clone(), "", "") } }
+        targets = paths
+    }
+    if targets.len() == 0 { return Live { status: 0, out: "No Instance(s) Available.${nls()}", err: "" } }
+    let out = ""
+    let err = ""
+    for t in targets {
+        let text = try { Wmi.invoke(ns, plan.class.clone(), t.clone(), method.clone(), args.clone())? } catch { e => { return werr(e.clone(), Verb.Call, t.clone(), shown.clone(), out.clone(), err.clone()) } }
+        out.push("Executing (${t})->${shown}()${nls()}Method execution successful.${nls()}Out Parameters:\r\n${crlf(text)}\r\n")
+        err.push("\r\n")
+    }
+    Live { status: 0, out: out, err: err }
+}
+
+fn bind_assignments(c: Command) -> Vec<Arg> fails { ParseError } {
+    let raw_args = if c.raw_arguments.len() == 0 { c.arguments.clone() } else { c.raw_arguments.clone() }
+    let out: Vec<Arg> = Vec.new()
+    if raw_args.len() == 0 { fail perr(0xABFD, "Invalid alias verb.") }
+    for a in raw_args {
+        let at: i64 = -1
+        let i: u64 = 0
+        while i < a.len() {
+            if a[i] == 61 { at = i.to_i64(); break }
+            i += 1
+        }
+        if at < 0 { fail perr(0xABFD, "Invalid alias verb.") }
+        let k = at.to_u64()
+        out.push(Arg { name: to_text(trim_ascii(a.slice(0, k))), text: to_text(trim_ascii(a.slice(k + 1, a.len()))), named: true })
+    }
+    out
+}
+
+pub fn run_write(c: Command, ns: str, plan: Plan) -> Live needs { wmicport.Wmi } {
+    let verb = c.verb.clone()
+    let args: Vec<Arg> = Vec.new()
+    if !(verb is .Delete) {
+        args = try { bind_assignments(c.clone())? } catch { e => { return Live { status: e.code, out: "", err: "${e.message}${nls()}" } } }
+    }
+    if verb is .Create {
+        let done = try { Wmi.put_instance(ns, plan.class.clone(), "", true, args.clone())? } catch { e => { return werr(e.clone(), verb.clone(), plan.class.clone(), "", "", "") } }
+        return Live { status: 0, out: "Instance creation successful.${nls()}", err: "" }
+    }
+    if plan.class_mode { return Live { status: 0xB7D0, out: "", err: "Class-level set and delete are not supported.${nls()}" } }
+    let paths = try { select_paths(ns, plan.clone())? } catch { e => { return werr(e.clone(), verb.clone(), plan.class.clone(), "", "", "") } }
+    if paths.len() == 0 { return Live { status: 0, out: "No Instance(s) Available.${nls()}", err: "" } }
+    let out = ""
+    for p in paths {
+        let done = try {
+            if verb is .Delete { Wmi.delete_instance(ns, p.clone())? } else { Wmi.put_instance(ns, plan.class.clone(), p.clone(), false, args.clone())? }
+        } catch { e => { return werr(e.clone(), verb.clone(), p.clone(), "", out.clone(), "") } }
+        out.push(op_done(verb.clone(), p.clone(), false))
+    }
+    Live { status: 0, out: out, err: "" }
+}

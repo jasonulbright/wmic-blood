@@ -35,6 +35,14 @@ pub extern service wmicport.Vt {
     @indirect fn next(fp: u64, this: u64, timeout: i32, count: u32, mut obj: u64, mut got: u32) -> i32;
     @indirect fn get(fp: u64, this: u64, @ptr name: [u16], flags: i32, mut val: Variant, mut cim: u32, flavor: u64) -> i32;
     @indirect fn get_names(fp: u64, this: u64, qual: u64, flags: i32, qval: u64, mut names: u64) -> i32;
+    @indirect fn get_object(fp: u64, this: u64, path: u64, flags: i32, ctx: u64, mut obj: u64, callres: u64) -> i32;
+    @indirect fn put_instance(fp: u64, this: u64, inst: u64, flags: i32, ctx: u64, callres: u64) -> i32;
+    @indirect fn delete_instance(fp: u64, this: u64, path: u64, flags: i32, ctx: u64, callres: u64) -> i32;
+    @indirect fn put(fp: u64, this: u64, @ptr name: [u16], flags: i32, mut val: Variant, cim: u32) -> i32;
+    @indirect fn get_method(fp: u64, this: u64, @ptr name: [u16], flags: i32, mut insig: u64, mut outsig: u64) -> i32;
+    @indirect fn spawn_instance(fp: u64, this: u64, flags: i32, mut out: u64) -> i32;
+    @indirect fn get_object_text(fp: u64, this: u64, flags: i32, mut text: u64) -> i32;
+    @indirect fn status_text(fp: u64, this: u64, hres: i32, locale: u32, flags: u32, mut text: u64) -> i32;
 }
 
 /// One owned COM interface pointer. `linear` makes the checker refuse a path that drops it
@@ -187,6 +195,249 @@ fn connect(ns: str) -> Iface needs { wmicport.Com, wmicport.Vt, std.Unsafe } fai
     service
 }
 
+// ---- write side: typed input, methods, instances ----
+
+fn hr_not_found() -> i32 { -2147217406 }
+
+fn hr_type_mismatch() -> i32 { -2147217403 }
+
+fn rel(p: u64) needs { wmicport.Vt, std.Unsafe } {
+    if p != 0 { let _ = Vt.release(slot(p, 2), p) }
+}
+
+pub struct ObjRes { hr: i32, obj: u64 }
+
+fn get_obj(svc: u64, path: str) -> ObjRes needs { wmicport.Com, wmicport.Vt, std.Unsafe } {
+    let b = bstr_new(path)
+    let o: u64 = 0
+    let hr = Vt.get_object(slot(svc, 6), svc, b, 0, 0, mut o, 0)
+    Com.sys_free_string(b)
+    ObjRes { hr: hr, obj: o }
+}
+
+fn parse_uint(v: str) -> Option<u64> { try { .Some(std.num.parse_u64(v)?) } catch { _ => .None } }
+
+fn parse_int(v: str) -> Option<i64> { try { .Some(std.num.parse_i64(v)?) } catch { _ => .None } }
+
+pub struct VOut { ok: bool, v: Variant }
+
+fn bad_variant() -> VOut { VOut { ok: false, v: Variant { vt: 0, r1: 0, r2: 0, r3: 0, data: 0, extra: 0 } } }
+
+fn int_variant(vt: u16, n: i64, lo: i64, hi: i64) -> VOut {
+    if n < lo || n > hi { return bad_variant() }
+    VOut { ok: true, v: Variant { vt: vt, r1: 0, r2: 0, r3: 0, data: if n < 0 { (n & 0xFFFFFFFF).to_u64() } else { n.to_u64() }, extra: 0 } }
+}
+
+/// Builds the VARIANT for `raw` by CIM type. Scalar types only; `ok` is false for a type mismatch.
+fn make_variant(cim: u32, raw: str) -> VOut needs { wmicport.Com } {
+    if (cim & 0x2000) != 0 { return bad_variant() }
+    let t = raw.trim()
+    if t.lower() == "null" { return VOut { ok: true, v: Variant { vt: 1, r1: 0, r2: 0, r3: 0, data: 0, extra: 0 } } }
+    let value = t
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) { value = t[1..t.len() - 1] }
+    let ty = cim & 0xFFF
+    if ty == 8 || ty == 101 || ty == 102 {
+        return VOut { ok: true, v: Variant { vt: 8, r1: 0, r2: 0, r3: 0, data: bstr_new(value), extra: 0 } }
+    }
+    if ty == 11 {
+        let l = value.lower()
+        if l == "true" { return VOut { ok: true, v: Variant { vt: 11, r1: 0, r2: 0, r3: 0, data: 0xFFFF, extra: 0 } } }
+        if l == "false" { return VOut { ok: true, v: Variant { vt: 11, r1: 0, r2: 0, r3: 0, data: 0, extra: 0 } } }
+        return bad_variant()
+    }
+    if ty == 21 {
+        let u = parse_uint(value)
+        match u { .Some(n) => { return VOut { ok: true, v: Variant { vt: 8, r1: 0, r2: 0, r3: 0, data: bstr_new("${n}"), extra: 0 } } }, .None => { return bad_variant() } }
+    }
+    let parsed = parse_int(value)
+    let n: i64 = match parsed { .Some(x) => x, .None => { return bad_variant() } }
+    if ty == 20 { return VOut { ok: true, v: Variant { vt: 8, r1: 0, r2: 0, r3: 0, data: bstr_new("${n}"), extra: 0 } } }
+    if ty == 2 { return int_variant(2, n, -32768, 32767) }
+    if ty == 16 { return int_variant(2, n, -128, 127) }
+    if ty == 3 { return int_variant(3, n, -2147483648, 2147483647) }
+    if ty == 17 { return int_variant(17, n, 0, 255) }
+    if ty == 18 { return int_variant(3, n, 0, 65535) }
+    if ty == 19 { return int_variant(3, n, 0, 4294967295) }
+    bad_variant()
+}
+
+pub struct PutRes { hr: i32, name: str }
+
+/// Puts each argument into `obj`, typed by the CIM type that the object reports for that name.
+fn put_args(obj: u64, args: Vec<Arg>) -> PutRes needs { wmicport.Com, wmicport.Vt, std.Unsafe } {
+    for a in args {
+        let w = wwide(a.name.clone())
+        let cur = Variant { vt: 0, r1: 0, r2: 0, r3: 0, data: 0, extra: 0 }
+        let cim: u32 = 0
+        let hr = Vt.get(slot(obj, 4), obj, w, 0, mut cur, mut cim, 0)
+        if hr < 0 { return PutRes { hr: hr, name: a.name.clone() } }
+        let _ = Com.variant_clear(mut cur)
+        let mv = make_variant(cim, a.text.clone())
+        if !mv.ok { return PutRes { hr: hr_type_mismatch(), name: a.name.clone() } }
+        let v = mv.v
+        let hr2 = Vt.put(slot(obj, 5), obj, w, 0, mut v, 0)
+        if v.vt == 8 { Com.sys_free_string(v.data) }
+        if hr2 < 0 { return PutRes { hr: hr2, name: a.name.clone() } }
+    }
+    PutRes { hr: 0, name: "" }
+}
+
+fn put_error(pr: PutRes) -> WmiError {
+    if pr.hr == hr_not_found() { return WmiError.Input { code: 0xADE5, what: "${pr.name} - Not a input parameter." } }
+    if pr.hr == hr_type_mismatch() { return WmiError.Input { code: 0x80041005, what: "Type mismatch" } }
+    WmiError.Hr { step: "Put", code: pr.hr }
+}
+
+fn object_text(obj: u64) -> str needs { wmicport.Com, wmicport.Vt, std.Unsafe } {
+    let t: u64 = 0
+    let hr = Vt.get_object_text(slot(obj, 13), obj, 0, mut t)
+    if hr < 0 { return "" }
+    let s = bstr_text(t)
+    Com.sys_free_string(t)
+    s
+}
+
+fn lower_units(v: Vec<u16>) -> Vec<u16> {
+    let out: Vec<u16> = Vec.new()
+    for u in v { if u >= 65 && u <= 90 { out.push(u + 32) } else { out.push(u) } }
+    out
+}
+
+fn find_units(hay: Vec<u16>, needle: Vec<u16>, from: u64) -> i64 {
+    let i = from
+    while i + needle.len() <= hay.len() {
+        let k: u64 = 0
+        let same = true
+        while k < needle.len() { if hay[i + k] != needle[k] { same = false; break }; k += 1 }
+        if same { return i.to_i64() }
+        i += 1
+    }
+    -1
+}
+
+/// True when the MOF text of a class marks `method` with the Static qualifier.
+fn mof_is_static(mof: str, method: str) -> bool {
+    let units = lower_units(std.utf16.utf8_to_utf16(mof))
+    let decl = find_units(units.clone(), std.utf16.utf8_to_utf16(" ${method.lower()}("), 0)
+    if decl < 0 { return false }
+    let j = decl.to_u64()
+    while j > 0 && units[j - 1] != 59 { j -= 1 }
+    let seg = units.slice(j, decl.to_u64())
+    find_units(seg, std.utf16.utf8_to_utf16("static"), 0) >= 0
+}
+
+fn method_info_work(svc: u64, class: str, method: str) -> MethodInfo needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+    let cls = get_obj(svc, class)
+    if cls.hr < 0 { fail WmiError.Hr { step: "GetObject", code: cls.hr } }
+    let insig: u64 = 0
+    let outsig: u64 = 0
+    let hrm = Vt.get_method(slot(cls.obj, 19), cls.obj, wwide(method), 0, mut insig, mut outsig)
+    if hrm < 0 {
+        rel(cls.obj)
+        if hrm == hr_not_found() { return MethodInfo { found: false, is_static: false } }
+        fail WmiError.Hr { step: "GetMethod", code: hrm }
+    }
+    rel(insig)
+    rel(outsig)
+    let mof = object_text(cls.obj)
+    rel(cls.obj)
+    MethodInfo { found: true, is_static: mof_is_static(mof, method) }
+}
+
+fn invoke_work(svc: u64, class: str, path: str, method: str, args: Vec<Arg>) -> str needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+    let cls = get_obj(svc, class)
+    if cls.hr < 0 { fail WmiError.Hr { step: "GetObject", code: cls.hr } }
+    let insig: u64 = 0
+    let outsig: u64 = 0
+    let hrm = Vt.get_method(slot(cls.obj, 19), cls.obj, wwide(method), 0, mut insig, mut outsig)
+    if hrm < 0 {
+        rel(cls.obj)
+        fail WmiError.Hr { step: "GetMethod", code: hrm }
+    }
+    rel(outsig)
+    let inst: u64 = 0
+    if insig == 0 && args.len() > 0 {
+        rel(cls.obj)
+        if args[0].named { fail WmiError.Input { code: 0xADE5, what: "${args[0].name} - Not a input parameter." } }
+        fail WmiError.Input { code: 0xADE6, what: "Verb Or Method has no input parameters." }
+    }
+    if insig != 0 {
+        let hs = Vt.spawn_instance(slot(insig, 15), insig, 0, mut inst)
+        if hs < 0 {
+            rel(insig)
+            rel(cls.obj)
+            fail WmiError.Hr { step: "SpawnInstance", code: hs }
+        }
+        let pr = put_args(inst, args)
+        if pr.hr < 0 {
+            rel(inst)
+            rel(insig)
+            rel(cls.obj)
+            fail put_error(pr)
+        }
+    }
+    let pb = bstr_new(path)
+    let mb = bstr_new(method)
+    let outp: u64 = 0
+    let hr = Vt.exec_method(slot(svc, 24), svc, pb, mb, 0, 0, inst, mut outp, 0)
+    Com.sys_free_string(pb)
+    Com.sys_free_string(mb)
+    rel(inst)
+    rel(insig)
+    rel(cls.obj)
+    if hr < 0 { fail WmiError.Hr { step: "ExecMethod", code: hr } }
+    let text = object_text(outp)
+    rel(outp)
+    text
+}
+
+fn put_instance_work(svc: u64, class: str, path: str, create: bool, args: Vec<Arg>) -> bool needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+    let o = get_obj(svc, if create { class } else { path })
+    if o.hr < 0 { fail WmiError.Hr { step: "GetObject", code: o.hr } }
+    let inst: u64 = o.obj
+    if create {
+        let fresh: u64 = 0
+        let hs = Vt.spawn_instance(slot(o.obj, 15), o.obj, 0, mut fresh)
+        rel(o.obj)
+        if hs < 0 { fail WmiError.Hr { step: "SpawnInstance", code: hs } }
+        inst = fresh
+    }
+    let pr = put_args(inst, args)
+    if pr.hr < 0 {
+        rel(inst)
+        fail put_error(pr)
+    }
+    let hr = Vt.put_instance(slot(svc, 14), svc, inst, if create { 2 } else { 1 }, 0, 0)
+    rel(inst)
+    if hr < 0 { fail WmiError.Hr { step: "PutInstance", code: hr } }
+    true
+}
+
+fn delete_instance_work(svc: u64, path: str) -> bool needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+    let b = bstr_new(path)
+    let hr = Vt.delete_instance(slot(svc, 16), svc, b, 0, 0, 0)
+    Com.sys_free_string(b)
+    if hr < 0 { fail WmiError.Hr { step: "DeleteInstance", code: hr } }
+    true
+}
+
+/// The text of IWbemStatusCodeText for an HRESULT, or an empty string.
+fn status_text_com(code: i32) -> str needs { wmicport.Com, wmicport.Vt, std.Unsafe } {
+    let clsid = Guid { d1: 0xEB87E1BD, d2: 0x3233, d3: 0x11D2, d4: [0xAE, 0xC9, 0x00, 0xC0, 0x4F, 0xB6, 0x88, 0x20] }
+    let iid = Guid { d1: 0xEB87E1BC, d2: 0x3233, d3: 0x11D2, d4: [0xAE, 0xC9, 0x00, 0xC0, 0x4F, 0xB6, 0x88, 0x20] }
+    let _ = Com.co_initialize_ex(0, 0)
+    let p: u64 = 0
+    let hr = Com.co_create_instance(clsid, 0, 1, iid, mut p)
+    if hr < 0 { return "" }
+    let t: u64 = 0
+    let hr2 = Vt.status_text(slot(p, 3), p, code, 0, 0, mut t)
+    rel(p)
+    if hr2 < 0 { return "" }
+    let s = bstr_text(t)
+    Com.sys_free_string(t)
+    s.trim()
+}
+
 /// The Windows backend: WMI over COM.
 pub layer wmicport.Wmi.Com: wmicport.Wmi needs { wmicport.Com, wmicport.Vt, std.Unsafe } {
     fn query(ns: str, wql: str) -> Vec<Row> fails { WmiError } {
@@ -254,4 +505,34 @@ pub layer wmicport.Wmi.Com: wmicport.Wmi needs { wmicport.Com, wmicport.Vt, std.
         Iface.release(move service)
         row
     }
+
+    fn method_info(ns: str, class: str, method: str) -> MethodInfo fails { WmiError } {
+        let service = connect(ns)?
+        let r = try { method_info_work(Iface.raw(service), class, method)? } catch { e => { Iface.release(move service); fail e } }
+        Iface.release(move service)
+        r
+    }
+
+    fn invoke(ns: str, class: str, path: str, method: str, args: Vec<Arg>) -> str fails { WmiError } {
+        let service = connect(ns)?
+        let r = try { invoke_work(Iface.raw(service), class, path, method, args)? } catch { e => { Iface.release(move service); fail e } }
+        Iface.release(move service)
+        r
+    }
+
+    fn put_instance(ns: str, class: str, path: str, create: bool, args: Vec<Arg>) -> bool fails { WmiError } {
+        let service = connect(ns)?
+        let r = try { put_instance_work(Iface.raw(service), class, path, create, args)? } catch { e => { Iface.release(move service); fail e } }
+        Iface.release(move service)
+        r
+    }
+
+    fn delete_instance(ns: str, path: str) -> bool fails { WmiError } {
+        let service = connect(ns)?
+        let r = try { delete_instance_work(Iface.raw(service), path)? } catch { e => { Iface.release(move service); fail e } }
+        Iface.release(move service)
+        r
+    }
+
+    fn status_text(code: i32) -> str { status_text_com(code) }
 }

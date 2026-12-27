@@ -31,20 +31,6 @@ fn to_recs(rows: Vec<Row>) -> Vec<Rec> {
     out
 }
 
-/// The text WMIC prints for an HRESULT (`diagnostic` in the Windows backend).
-fn status_text(code: u32) -> str {
-    if code == 0x80041002 { "Not found" }
-    else if code == 0x80041003 { "Access denied" }
-    else if code == 0x80070005 { "Access is denied." }
-    else if code == 0x8004100E { "Invalid namespace" }
-    else if code == 0x80041010 { "Invalid class" }
-    else if code == 0x80041017 { "Invalid query" }
-    else if code == 0x80041008 { "Invalid parameter" }
-    else if code == 0x8004100C { "Not supported" }
-    else if code == 0x800706BA { "The RPC server is unavailable." }
-    else { "Unknown error" }
-}
-
 fn class_of(target: str) -> str {
     let words = target.split_whitespace()
     let i: u64 = 0
@@ -91,23 +77,48 @@ pub fn run_live(assets: str, line: str, computer: str) -> Live needs { wmicport.
     let c = try { parse_command(wide("wmic ${line}"), false)? } catch { e => { return fail_out(e.code, e.message.clone()) } }
     let s = try { settings_for_command(default_settings(), c.clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
     if !c.has_target { return fail_out(0xAC67, "A target alias is required.") }
-    let name: Vec<u16> = match c.target.clone() { .Alias { name: n } => n.clone(), _ => { return fail_out(0xB7D0, "Only alias targets are supported.") } }
-    let at = alias_find(store.clone(), name.clone())
-    if at < 0 { return Live { status: 0xAC67, out: "", err: "${to_text(name.clone())} - Alias not found.\r\r\n" } }
-    if !(c.verb is .Get || c.verb is .List) || c.help { return fail_out(0xB7D0, "Only GET and LIST queries are supported.") }
-    let entry = jlist(aliases_json)[at.to_u64()].clone()
-    let class = class_of(jstr_or(jget(entry, "Target"), ""))
-    let wql = "SELECT ${if c.properties.len() == 0 { "*" } else { joined(c.properties.clone()) }} FROM ${class}"
-    let selector: Vec<u16> = c.selector ?? Vec.new()
-    if selector.len() > 0 { wql.push(" WHERE ${to_text(selector.clone())}") }
-    let req = try { with_alias_view(req_from_command(c.clone()), c.clone(), store.defs[at.to_u64()].clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
+    if s.interactive { return fail_out(0xB7D0, "Interactive confirmation is not supported.") }
+    let supported = c.verb is .Get || c.verb is .List || c.verb is .Call || c.verb is .Set || c.verb is .Create || c.verb is .Delete
+    if !supported || c.help { return fail_out(0xB7D0, "This verb is not supported.") }
+    let plan = Plan { class: "", class_mode: false, has_path: false, path: "", selector: to_text(c.selector ?? Vec.new()), from_alias: false, def_idx: -1 }
+    match c.target.clone() {
+        .Alias { name: name } => {
+            let at = alias_find(store.clone(), name.clone())
+            if at < 0 { return Live { status: 0xAC67, out: "", err: "${to_text(name.clone())} - Alias not found.\r\r\n" } }
+            let ok = try { validate_method_arguments(store.clone(), c.clone())? } catch { e => { let o = emit_resolve_error(e.clone()); return Live { status: o.status, out: o.out, err: o.err } } }
+            let entry = jlist(aliases_json.clone())[at.to_u64()].clone()
+            plan.class = class_of(jstr_or(jget(entry, "Target"), ""))
+            plan.from_alias = true
+            plan.def_idx = at
+        },
+        .Path { name: name } => {
+            let text = to_text(name.clone())
+            plan.class = text.split(".")[0].split("=")[0].clone()
+            plan.has_path = text.contains("=")
+            plan.path = text.clone()
+        },
+        .Class { name: name } => {
+            plan.class = to_text(name.clone())
+            plan.class_mode = true
+        },
+    }
+    let ns = to_text(s.ns.clone())
+    if c.verb is .Call { return run_call(c.clone(), ns, plan.clone(), store.clone()) }
+    if c.verb is .Set || c.verb is .Create || c.verb is .Delete { return run_write(c.clone(), ns, plan.clone()) }
+    let wql = "SELECT ${if c.properties.len() == 0 { "*" } else { joined(c.properties.clone()) }} FROM ${plan.class}"
+    if plan.selector != "" { wql.push(" WHERE ${plan.selector}") }
+    let req = req_from_command(c.clone())
+    if plan.def_idx >= 0 {
+        req = try { with_alias_view(req.clone(), c.clone(), store.defs[plan.def_idx.to_u64()].clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
+    }
     let node = wide(computer)
-    let rows = try { Wmi.query(to_text(s.ns.clone()), wql)? } catch {
+    let rows = try { Wmi.query(ns.clone(), wql)? } catch {
         WmiError.Hr { step, code } => {
-            let o = render_error(req.clone(), MgmtError { code: code.to_u32(), operation: wide(if step == "ConnectServer" { "connect" } else { "query" }), message: wide(status_text(code.to_u32())) }, node.clone())
+            let o = render_error(req.clone(), MgmtError { code: code.to_u32(), operation: wide(if step == "ConnectServer" { "connect" } else { "query" }), message: wide(status_msg(code.to_u32())) }, node.clone())
             return Live { status: code.to_u32(), out: o.stdout.clone(), err: o.stderr.clone() }
         },
         WmiError.Bad { what } => { return fail_out(0xACB2, what.clone()) },
+        WmiError.Input { code, what } => { return fail_out(code, what.clone()) },
     }
     let o = render_objects(req, to_recs(rows), node)
     if o.unsupported { return fail_out(0xB7D0, "Output format is not supported.") }

@@ -85,5 +85,40 @@ if ($emptyOk) { $pass++ } else { $fail++; "MISMATCH empty: out=[$($none.Out -rep
 $bad = Run 'os get WmicResearchPropertyDoesNotExist'
 $badOk = ($bad.Err -ceq "Node - $node${nl}ERROR:${nl}Description = Invalid query$nl") -and ($bad.Out -ceq "$nl$nl") -and $bad.Code -eq 2147749911
 if ($badOk) { $pass++ } else { $fail++; "MISMATCH invalid property: code=$($bad.Code) err=[$($bad.Err -replace "`r",'\r')]" }
-$ns = Run 'os get Caption'  # sanity: second run stable
+# Verbs: output against the Microsoft captures (host name swapped), then real writes checked through CIM.
+$cap = Join-Path (Split-Path $Assets -Parent) 'tests\fixtures\method-reference'
+# WMI reports the namespace in its own case; this host says root\cimv2, the capture host ROOT\CIMV2.
+function CapText($id, $ext) { $f = Join-Path $cap "$id.$ext.bin"; if (Test-Path $f) { [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f)) -replace 'DESKTOP-N4H9E7R', $node -replace 'ROOT\\CIMV2', 'root\cimv2' }  else { $null } }
+$capCases = [ordered]@{
+  'getowner-pid0' = 'process where ProcessId=0 call GetOwner'; 'getowner-empty' = 'process where ProcessId=4294967295 call GetOwner'
+  'getowner-static' = 'class Win32_Process call GetOwner'; 'invalid-method' = 'os call WmicCompatMissingMethod'; 'call-missing-method' = 'process call'
+}
+foreach ($id in $capCases.Keys) {
+    $r = Run $capCases[$id]
+    $wantOut = CapText $id 'stdout'; $wantErr = CapText $id 'stderr'
+    if ($r.Out -ceq $wantOut -and $r.Err -ceq $wantErr) { $pass++ } else { $fail++; "MISMATCH capture $id"; "  out got=" + ($r.Out -replace "`r",'\r') + " want=" + ($wantOut -replace "`r",'\r'); "  err got=" + ($r.Err -replace "`r",'\r') + " want=" + ($wantErr -replace "`r",'\r') }
+}
+$vn = 'WMICBLOOD_TEST_' + $PID; $me = "$env:USERDOMAIN\$env:USERNAME"
+function EnvVal { (Get-CimInstance Win32_Environment -Filter "Name='$vn'" | Select-Object -First 1).VariableValue }
+$c = Run "environment create name=`"$vn`",variablevalue=`"a`",username=`"$me`""
+if ($c.Code -eq 0 -and $c.Out -ceq "Instance creation successful.$nl" -and (EnvVal) -ceq 'a') { $pass++ } else { $fail++; "MISMATCH environment create: code=$($c.Code) out=[$($c.Out)] err=[$($c.Err)]" }
+$s = Run "environment where name=`"$vn`" set variablevalue=b"
+if ($s.Code -eq 0 -and $s.Out -match "^Updating property\(s\) of '.*Win32_Environment\.Name=`"$vn`".*'$nl" -and $s.Out.EndsWith("Property(s) update successful.$nl") -and (EnvVal) -ceq 'b') { $pass++ } else { $fail++; "MISMATCH environment set: code=$($s.Code) out=[$($s.Out)]" }
+$d = Run "environment where name=`"$vn`" delete"
+if ($d.Code -eq 0 -and $d.Out -match "^Deleting instance .*Win32_Environment\.Name=`"$vn`".*$nl" -and $d.Out.EndsWith("Instance deletion successful.$nl") -and $null -eq (EnvVal)) { $pass++ } else { $fail++; "MISMATCH environment delete: code=$($d.Code) out=[$($d.Out)]" }
+Get-CimInstance Win32_Environment -Filter "Name='$vn'" -ErrorAction SilentlyContinue | Remove-CimInstance -ErrorAction SilentlyContinue
+$pc = Run 'process call create "ping -n 60 127.0.0.1"'
+$procId = if ($pc.Out -match 'ProcessId = (\d+);') { [int]$Matches[1] } else { 0 }
+$created = $pc.Code -eq 0 -and $pc.Out.StartsWith("Executing (Win32_Process)->Create()$nl" + "Method execution successful.$nl") -and $pc.Out -match 'ReturnValue = 0;' -and $procId -gt 0 -and (Get-Process -Id $procId -ErrorAction SilentlyContinue)
+if ($created) { $pass++ } else { $fail++; "MISMATCH process call create: code=$($pc.Code) out=[$($pc.Out -replace "`r",'\r')]" }
+if ($procId -gt 0) {
+    $go = Run "process where ProcessId=$procId call GetOwner"
+    if ($go.Code -eq 0 -and $go.Out -match "User = `"$([regex]::Escape($env:USERNAME))`";") { $pass++ } else { $fail++; "MISMATCH GetOwner of the new process: [$($go.Out -replace "`r",'\r')]" }
+    $tk = Run "process where ProcessId=$procId call terminate"
+    Start-Sleep -Milliseconds 300
+    if ($tk.Code -eq 0 -and $tk.Out -match 'ReturnValue = 0;' -and -not (Get-Process -Id $procId -ErrorAction SilentlyContinue)) { $pass++ } else { $fail++; "MISMATCH terminate: [$($tk.Out -replace "`r",'\r')]"; Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue }
+}
+$ev = Run 'environment create name=1'
+if ($ev.Code -eq 2147749896 -and $ev.Err -ceq "ERROR:${nl}Description = Invalid parameter$nl") { $pass++ } else { $fail++; "MISMATCH create with missing properties: code=$($ev.Code) err=[$($ev.Err -replace "`r",'\r')]" }
+$ns = Run 'os get Caption'
 "live comparison: pass=$pass fail=$fail"

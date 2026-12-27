@@ -11,7 +11,7 @@ pub struct AFormat { name: str, kind: str, props: Vec<AProp> }
 
 pub struct AParam { para_id: str, ty: Option<str>, quals: Vec<AQual> }
 
-pub struct AVerb { name: str, params: Vec<AParam> }
+pub struct AVerb { name: str, derivation: str, vtype: i64, params: Vec<AParam> }
 
 pub struct AliasDef { friendly: str, description: str, formats: Vec<AFormat>, verbs: Vec<AVerb> }
 
@@ -81,7 +81,8 @@ pub fn load_aliases(root: std.json.Value) -> AliasStore {
                     quals: load_quals(jget(p.clone(), "Qualifiers")),
                 })
             }
-            verbs.push(AVerb { name: jstr_or(jget(vb.clone(), "Name"), ""), params: params })
+            let vtype: i64 = match jget(vb.clone(), "VerbType") { .Number { value: n } => parse_int(n.text.clone()) ?? -1, _ => -1 }
+            verbs.push(AVerb { name: jstr_or(jget(vb.clone(), "Name"), ""), derivation: jstr_or(jget(vb.clone(), "Derivation"), jstr_or(jget(vb.clone(), "Name"), "")), vtype: vtype, params: params })
         }
         defs.push(AliasDef { friendly: jstr_or(jget(a.clone(), "FriendlyName"), ""), description: desc, formats: formats, verbs: verbs })
     }

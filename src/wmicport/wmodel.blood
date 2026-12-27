@@ -4,7 +4,13 @@ namespace wmicport
 pub enum WmiError {
     Hr { step: str, code: i32 },
     Bad { what: str },
+    /// A bad argument. `code` is the WMIC status and `what` the text to print.
+    Input { code: u32, what: str },
 }
+
+pub struct Arg { name: str, text: str, named: bool }
+
+pub struct MethodInfo { found: bool, is_static: bool }
 
 /// A CIM value. WMI sends `uint32` as a signed 32-bit VARIANT and `uint64` as a string,
 /// so the CIM type, not the VARIANT type, decides the variant of this enum.
@@ -26,6 +32,15 @@ pub struct Row { props: Vec<WProp> }
 pub service wmicport.Wmi {
     fn query(ns: str, wql: str) -> Vec<Row> fails { WmiError };
     fn call(ns: str, path: str, method: str) -> Row fails { WmiError };
+    /// Whether `class` has `method`, and whether it is static.
+    fn method_info(ns: str, class: str, method: str) -> MethodInfo fails { WmiError };
+    /// Runs `method` on `path` (an instance path or a class name) with typed input; returns the MOF text of the out parameters.
+    fn invoke(ns: str, class: str, path: str, method: str, args: Vec<Arg>) -> str fails { WmiError };
+    /// Creates an instance of `class` (create) or updates the instance at `path` with the property values.
+    fn put_instance(ns: str, class: str, path: str, create: bool, args: Vec<Arg>) -> bool fails { WmiError };
+    fn delete_instance(ns: str, path: str) -> bool fails { WmiError };
+    /// The text WMI gives for an HRESULT.
+    fn status_text(code: i32) -> str;
 }
 
 const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"];
@@ -111,5 +126,36 @@ pub layer wmicport.Wmi.Fake: wmicport.Wmi {
         let props: Vec<WProp> = Vec.new()
         props.push(WProp { name: "ReturnValue", cim: 19, value: Value.Int { v: 0 } })
         Row { props }
+    }
+
+    fn method_info(ns: str, class: str, method: str) -> MethodInfo fails { WmiError } {
+        let _ = ns
+        let _ = class
+        MethodInfo { found: method == "Known", is_static: false }
+    }
+    fn invoke(ns: str, class: str, path: str, method: str, args: Vec<Arg>) -> str fails { WmiError } {
+        let _ = ns
+        let _ = class
+        let _ = path
+        let _ = method
+        let _ = args
+        "instance of __PARAMETERS\n{\n\tReturnValue = 0;\n};\n"
+    }
+    fn put_instance(ns: str, class: str, path: str, create: bool, args: Vec<Arg>) -> bool fails { WmiError } {
+        let _ = ns
+        let _ = class
+        let _ = path
+        let _ = create
+        let _ = args
+        true
+    }
+    fn delete_instance(ns: str, path: str) -> bool fails { WmiError } {
+        let _ = ns
+        let _ = path
+        true
+    }
+    fn status_text(code: i32) -> str {
+        let _ = code
+        "Unknown error"
     }
 }

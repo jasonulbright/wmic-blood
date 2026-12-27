@@ -20,5 +20,6 @@ Date: 2026-12-26. Question: translate adamgell/wmic (the Rust WMIC replacement) 
 | 12 | [COM join result](12-com-join-result.md) | `wmic os get Caption` end to end in Blood over COM: 12 of 12 live checks exact |
 | 13 | [Alias formats result](13-alias-formats-result.md) | `list brief`, `list full`, `/format:list` over COM: 28 render and 20 live comparisons exact |
 | 14 | [System properties result](14-system-properties-result.md) | `os list system` over COM: 21 of 21 live comparisons exact |
+| 15 | [Verbs result](15-verbs-result.md) | `call`, `set`, `create`, `delete` over COM: 33 of 33 live comparisons exact |
 
 Method for reports 01 to 06: five parallel readers over cloned copies of both repositories, then a synthesis. Reports 07 to 12 are measurements from builds and runs in this repository (see `../STATUS.md`).
