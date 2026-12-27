@@ -25,7 +25,7 @@ fn to_recs(rows: Vec<Row>) -> Vec<Rec> {
     let out: Vec<Rec> = Vec.new()
     for r in rows {
         let props: Vec<Prop> = Vec.new()
-        for p in r.props { props.push(Prop { name: wide(p.name.clone()), value: to_cim(p.value.clone()), system: false }) }
+        for p in r.props { props.push(Prop { name: wide(p.name.clone()), value: to_cim(p.value.clone()), system: p.name.starts_with("__") }) }
         out.push(Rec { has_server: false, server: Vec.new(), props: props })
     }
     out

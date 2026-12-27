@@ -68,6 +68,17 @@ $volatile = 'FreePhysicalMemory', 'FreeVirtualMemory', 'FreeSpaceInPagingFiles',
 $want = ViewOracle 'os' 'FULL'
 $strip = { param($t) ($t -split "`r`r`n" | Where-Object { $_ -and (($_ -split '=')[0] -notin $volatile) }) -join "`n" }
 if ($full.Code -eq 0 -and $full.Err -eq '' -and (& $strip $full.Out) -ceq (& $strip $want) -and $full.Out.StartsWith("$nl$nl")) { $pass++ } else { $fail++; "MISMATCH os list full"; "  got =" + ((& $strip $full.Out) -replace "`n",' | '); "  want=" + ((& $strip $want) -replace "`n",' | ') }
+# os list system: system properties built from CimClass and CimSystemProperties
+$cls = Get-CimClass Win32_OperatingSystem
+$chain = @(); $n = $cls.CimSuperClassName; while ($n) { $chain += $n; $n = (Get-CimClass $n).CimSuperClassName }
+$srv = $os.CimSystemProperties.ServerName
+$sysExpect = "$nl$nl" + ((
+  "__PATH=\\$srv\root\cimv2:Win32_OperatingSystem=@", '__NAMESPACE=root\cimv2', "__SERVER=$srv",
+  ('__DERIVATION={' + (($chain | ForEach-Object { '"' + $_ + '"' }) -join ',') + '}'), "__PROPERTY_COUNT=$($cls.CimClassProperties.Count)",
+  '__RELPATH=Win32_OperatingSystem=@', "__DYNASTY=$($chain[-1])", "__SUPERCLASS=$($cls.CimSuperClassName)", '__CLASS=Win32_OperatingSystem', '__GENUS=2'
+) -join $nl) + "$nl$nl$nl$nl"
+$sys = Run 'os list system /format:list'
+if ($sys.Code -eq 0 -and $sys.Out -ceq $sysExpect) { $pass++ } else { $fail++; "MISMATCH os list system /format:list"; "  got =" + ($sys.Out -replace "`r",'' -replace "`n",' | '); "  want=" + ($sysExpect -replace "`r",'' -replace "`n",' | ') }
 $none = Run 'os where "BuildNumber<1" get Caption'
 $emptyOk = ($none.Out -ceq "$nl$nl") -and ($none.Err -ceq "No Instance(s) Available.$nl") -and $none.Code -eq 0
 if ($emptyOk) { $pass++ } else { $fail++; "MISMATCH empty: out=[$($none.Out -replace "`r",'\r')] err=[$($none.Err -replace "`r",'\r')] code=$($none.Code)" }

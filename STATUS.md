@@ -12,12 +12,13 @@ Updated 2026-12-27. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `1
 | Renderers (table, list, csv, empty, query error) | 24 of 24 comparisons (28 since report 13) | [11](docs/11-renderer-result.md) |
 | COM join (`alias get`) | 12 of 12 live checks against PowerShell | [12](docs/12-com-join-result.md) |
 | Alias formats (`list brief`, `list full`, `/format:list`) | 28 render comparisons, 20 live comparisons | [13](docs/13-alias-formats-result.md) |
+| System properties (`SYSTEM` view) | 21 of 21 live comparisons | [14](docs/14-system-properties-result.md) |
 
 All 1,036 provider-free Microsoft WMIC reference cases match byte for byte.
 
 ## Not done
 
-- System properties (`__CLASS` and others) and the `SYSTEM` view.
+- `get` of a named system property (`os get __DERIVATION`).
 - Verbs `call`, `set`, `create`, `delete`, `assoc` over COM.
 - XSL formats, MOF, `rawxml`.
 - Float values, remote nodes, `/REPEAT`, `/EVERY`, output redirection, console code-page encoding.

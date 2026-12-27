@@ -143,8 +143,8 @@ fn variant_value(v: Variant, cim: u32) -> Value needs { wmicport.Com, std.Unsafe
 
 fn read_row(obj: u64) -> Row needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
     let arr: u64 = 0
-    // WBEM_FLAG_NONSYSTEM_ONLY = 0x40
-    chk("GetNames", Vt.get_names(slot(obj, 7), obj, 0, 0x40, 0, mut arr))?
+    // flags 0 = WBEM_FLAG_ALWAYS: system and non-system names
+    chk("GetNames", Vt.get_names(slot(obj, 7), obj, 0, 0, 0, mut arr))?
     let names = array_values(arr, 8, 8)?
     let _ = Com.sa_destroy(arr)
     let props: Vec<WProp> = Vec.new()
