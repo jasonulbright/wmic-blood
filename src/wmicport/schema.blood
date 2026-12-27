@@ -1,0 +1,199 @@
+namespace wmicport
+
+pub struct Schema { props: Vec<AProp>, methods: Vec<AVerb> }
+
+fn cim_name(ty: u32) -> str {
+    match ty & 0xFFF {
+        2 => "sint16", 3 => "sint32", 4 => "real32", 5 => "real64",
+        8 => "string", 11 => "boolean", 13 => "object", 16 => "sint8",
+        17 => "uint8", 18 => "uint16", 19 => "uint32", 20 => "sint64",
+        21 => "uint64", 101 => "datetime", 102 => "reference", 103 => "char16",
+        _ => "void",
+    }
+}
+
+fn qual_text(obj: u64, key: str, fallback: str) -> str needs { wmicport.Com, wmicport.Vt, std.Unsafe } {
+    let v = Variant { vt: 0, r1: 0, r2: 0, r3: 0, data: 0, extra: 0 }
+    if obj == 0 || Vt.qual_get(slot(obj, 3), obj, wwide(key), 0, mut v, 0) < 0 { return fallback.clone() }
+    let result = if v.vt == 8 { bstr_text(v.data) } else if v.vt == 11 && v.data != 0 { "true" } else { "false" }
+    let _ = Com.variant_clear(mut v)
+    result
+}
+
+fn schema_props(obj: u64, param: bool) -> Vec<AProp> needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+    let props: Vec<AProp> = Vec.new()
+    if obj == 0 { return props }
+    let row = read_row(obj)?
+    for p in row.props {
+        if p.name.starts_with("__") { continue }
+        let q: u64 = 0
+        chk("Property qualifiers", Vt.qual_set(slot(obj, 11), obj, wwide(p.name.clone()), mut q))?
+        let ty = cim_name(p.cim)
+        if (p.cim & 0x2000) != 0 { ty = "array of ${ty}" }
+        else if param && p.cim == 101 { ty = "DateTime" }
+        else if param && p.cim == 13 { ty = qual_text(q, "CIMTYPE", "object") }
+        let quals: Vec<AQual> = Vec.new()
+        quals.push(AQual { name: "CIMTYPE", first: .Some(ty) })
+        if !param {
+            quals.push(AQual { name: "read", first: .Some(qual_text(q, "read", "true")) })
+            quals.push(AQual { name: "write", first: .Some(qual_text(q, "write", "false")) })
+        }
+        rel(q)
+        props.push(AProp { name: p.name.clone(), derivation: "", quals })
+    }
+    props
+}
+
+fn has_prop(props: Vec<AProp>, name: str) -> bool {
+    for p in props { if p.name == name { return true } }
+    false
+}
+
+fn signature(ins: Vec<AProp>, outs: Vec<AProp>) -> Vec<AParam> {
+    let all = ins.clone()
+    for p in outs.clone() { if !has_prop(ins.clone(), p.name.clone()) { all.push(p.clone()) } }
+    let names: Vec<str> = Vec.new()
+    for p in all.clone() { names.push(p.name.clone()) }
+    let order = sorted_idx(names)
+    let input: Vec<AParam> = Vec.new()
+    let rest: Vec<AParam> = Vec.new()
+    let positions: Vec<u64> = Vec.new()
+    let keys: Vec<str> = Vec.new()
+    let at: u64 = 0
+    for k in order {
+        let p = all[k].clone()
+        let q: Vec<AQual> = Vec.new()
+        let incoming = has_prop(ins.clone(), p.name.clone())
+        if incoming { q.push(AQual { name: "in", first: .Some("true") }) }
+        if has_prop(outs.clone(), p.name.clone()) { q.push(AQual { name: "out", first: .Some("true") }) }
+        let a = AParam { para_id: p.name.clone(), ty: qualifier(p.quals.clone(), "CIMTYPE"), quals: q }
+        at += 1
+        if incoming { keys.push("${input.len()}"); input.push(a) }
+        else { rest.push(a); positions.push(at) }
+    }
+    // WMIC sorts input indices as strings, then inserts outputs at one-based name ranks.
+    let result: Vec<AParam> = Vec.new()
+    for k in sorted_idx(keys) { result.push(input[k].clone()) }
+    let i: u64 = 0
+    for a in rest {
+        if positions[i] >= result.len() { result.push(a.clone()) }
+        else { try { result.insert(positions[i], a.clone())? } catch { _ => {} } }
+        i += 1
+    }
+    result
+}
+
+fn load_schema(obj: u64, methods: bool) -> Schema needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+    let s = Schema { props: Vec.new(), methods: Vec.new() }
+    if !methods { s.props = schema_props(obj, false)?; return s }
+    chk("BeginMethodEnumeration", Vt.method_begin(slot(obj, 22), obj, 0))?
+    while true {
+        let name: u64 = 0
+        let inp: u64 = 0
+        let outp: u64 = 0
+        let hr = Vt.method_next(slot(obj, 23), obj, 0, mut name, mut inp, mut outp)
+        if hr != 0 || name == 0 {
+            let _ = Vt.method_end(slot(obj, 24), obj)
+            chk("NextMethod", hr)?
+            break
+        }
+        let text = bstr_text(name)
+        Com.sys_free_string(name)
+        let params = try {
+            signature(schema_props(inp, true)?, schema_props(outp, true)?)
+        } catch { e => { rel(inp); rel(outp); let _ = Vt.method_end(slot(obj, 24), obj); fail e } }
+        rel(inp)
+        rel(outp)
+        let q: u64 = 0
+        let _ = Vt.qual_set(slot(obj, 25), obj, wwide(text), mut q)
+        let value = qual_text(q, "Implemented", "")
+        rel(q)
+        let status = if value == "true" { "Implemented" } else if value == "false" { "Not Implemented" } else { "Not Found" }
+        s.methods.push(AVerb { name: text, params, derivation: status, vtype: 0 })
+    }
+    s
+}
+
+fn method_listing(c: Command, m: Messages, methods: Vec<AVerb>) -> str fails { ParseError } {
+    if methods.len() == 0 && c.method is .None { return schema_method_help(c, m) }
+    let names: Vec<str> = Vec.new()
+    for v in methods.clone() { names.push(v.name.clone()) }
+    let out = ""
+    if c.method is .None { out.push(msg(m, "schema_call_header")) }
+    out.push(msg(m, "method_heading"))
+    let matched = false
+    for k in sorted_idx(names) {
+        let v = methods[k].clone()
+        if c.method is .Some(_) && !eq_cli(c.method.clone() ?? Vec.new(), v.name.clone()) { continue }
+        matched = true
+        let _ = validate_named_arguments(c.raw_arguments.clone(), v.clone())?
+        let status = padr(v.derivation.clone(), 15)
+        out.push(padr(v.name.clone(), 24))
+        if v.params.len() == 0 { out.push("\t\t\t\t\t${status}\r\n${NL}${NL}") }
+        let first = true
+        for p in v.params {
+            let cell = padr(parameter_text(p.clone()), 36)
+            if first { out.push("${cell}\t${status}\r\n${NL}") }
+            else { out.push("\t\t\t${cell}\t\r\n${NL}") }
+            first = false
+        }
+    }
+    if !matched { fail perr_tok(0xABFC, "Invalid class method.", c.method.clone() ?? Vec.new()) }
+    out.push(NL)
+    out
+}
+
+fn property_listing(c: Command, m: Messages, props: Vec<AProp>) -> str {
+    let names: Vec<str> = Vec.new()
+    let selected: Vec<AProp> = Vec.new()
+    for p in props {
+        if c.verb is .Set && !flag(p.quals.clone(), "write") { continue }
+        if c.verb is .Get && c.properties.len() > 0 && !contains_ic(c.clone(), p.name.clone()) { continue }
+        names.push(p.name.clone())
+        selected.push(p.clone())
+    }
+    if !(c.verb is .Get) { return write_properties(selected, c.verb is .Create, m) }
+    let header = msg(m, "get_header")
+    let out = ""
+    if c.properties.len() == 0 { out.push(header.clone()) }
+    else {
+        out.push(NL)
+        if selected.len() > 0 { out.push(sub(header, find_str(header.clone(), "Property\t"), header.len())) }
+    }
+    for k in sorted_idx(names) { out.push(property_row(selected[k].clone())) }
+    out.push(msg(m, "get_footer"))
+    out
+}
+
+fn live_help(c: Command, m: Messages, store: AliasStore) -> Live needs { wmicport.Wmi } {
+    let s = try { settings_for_command(default_settings(), c.clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
+    if s.explicit_nodes { return fail_out(0xB7D0, "Explicit nodes are not supported.") }
+    let class = match c.target.clone() {
+        .Class { name } => to_text(name.clone()),
+        .Path { name } => to_text(name.clone()).split(".")[0].split("=")[0].clone(),
+        _ => "",
+    }
+    let schema = c.verb is .Call || c.verb is .Create || c.verb is .Set || (c.verb is .Get && c.target is .Path { name: _ })
+    let out = ""
+    if c.has_target && class != "" && c.verb_explicit && schema {
+        let data = try { Wmi.schema(to_text(s.ns.clone()), class, c.verb is .Call)? } catch { e => { return werr(e.clone(), c.verb.clone(), class, "", "", "") } }
+        if c.verb is .Call {
+            out = try { method_listing(c, m, data.methods)? } catch { e => { let o = emit_resolve_error(e.clone()); return Live { status: o.status, out: "", err: o.err } } }
+        } else { out = property_listing(c, m, data.props) }
+    } else {
+        out = try {
+            let _ = validate_method_arguments(store.clone(), c.clone())?
+            render_help(c.clone(), store.clone(), m)?
+        } catch { e => { let o = emit_resolve_error(e.clone()); return Live { status: o.status, out: "", err: o.err } } }
+    }
+    Live { status: 0, out, err: "" }
+}
+
+test "a shared method parameter appears once with both directions" {
+    let q: Vec<AQual> = Vec.new()
+    q.push(AQual { name: "CIMTYPE", first: .Some("string") })
+    let p = AProp { name: "Name", derivation: "", quals: q }
+    let args = signature([p.clone()], [p.clone()])
+    assert args.len() == 1
+    assert parameter_text(args[0].clone()) == "[IN/OUT]Name(string)"
+}

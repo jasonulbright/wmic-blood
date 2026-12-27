@@ -42,7 +42,7 @@ fn derived(ns: str, plan: Plan, v: AVerb, aliases_json: std.json.Value, store: A
             if !(child.verb is .Assoc || child.verb is .Get || child.verb is .List) {
                 return fail_out(0xB7D0, "Unsupported alias derivation.")
             }
-            let r = dispatch_live(child, aliases_json, store, computer)
+            let r = dispatch_live(child, aliases_json, store, computer, "", Vec.new(), Vec.new())
             result.out.push(r.out)
             result.err.push(r.err)
             result.out.push("\r\n")

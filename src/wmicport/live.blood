@@ -70,15 +70,69 @@ fn with_alias_view(req: RReq, c: Command, def: AliasDef) -> RReq fails { ParseEr
 fn fail_out(code: u32, msg: str) -> Live { Live { status: code, out: "", err: "${msg}\r\r\n" } }
 
 /// `line` is the command after `wmic`. `computer` is the local node name.
-pub fn run_live(assets: str, line: str, computer: str) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+pub fn run_live(assets: str, line: str, computer: str, help_only: bool) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
     let aliases_json = load_json("${assets}/aliases.json")?
     let store = load_aliases(aliases_json.clone())
     let c = try { parse_command(wide("wmic ${line}"), false)? } catch { e => { return fail_out(e.code, e.message.clone()) } }
-    dispatch_live(c, aliases_json, store, computer)
+    if c.help {
+        let m = Messages { v: load_json("${assets}/help-en-US.json")? }
+        return live_help(c, m, store)
+    }
+    if help_only { return fail_out(0xABE5, "Help switch required.") }
+    if !(c.verb is .Get || c.verb is .List) { return dispatch_live(c, aliases_json, store, computer, "", Vec.new(), Vec.new()) }
+    let style = ""
+    let params: Vec<str> = Vec.new()
+    let last: i64 = -1
+    let i: u64 = 0
+    for m in c.modifiers.clone() { if m.name == "format" && m.has_raw { last = i.to_i64() }; i += 1 }
+    let after: Vec<str> = Vec.new()
+    let before: Vec<str> = Vec.new()
+    i = 0
+    for m in c.modifiers.clone() {
+        if m.name == "translate" {
+            let table = to_text(unquote(m.raw_value.clone())).lower()
+            if table != "nocomma" && table != "basicxml" { return fail_out(0xABED, "Translate table does not exists in Alias Namespace.") }
+            if last >= 0 && i.to_i64() > last { after.push(table.clone()) } else { before.push(table.clone()) }
+        }
+        i += 1
+    }
+    if last >= 0 {
+        let m = c.modifiers[last.to_u64()].clone()
+        let stages = split_commas(m.raw_value.clone(), false)
+        if stages.len() == 0 { return style_error() }
+        let index: u64 = 0
+        for stage in stages.clone() {
+            let first = try { atom(stage.clone(), 0)? } catch { _ => { return style_error() } }
+            let file = to_text(first.value.clone())
+            let key = file.lower()
+            index += 1
+            if index < stages.len() {
+                if key == "rawxml" { continue }
+                if key == "csv" || key == "table" || key == "list" || key == "value" { return fail_out(0xACB5, "Invalid XML content.") }
+                return style_error()
+            }
+            c.modifiers[last.to_u64()].value = SwitchValue.Value { v: first.value.clone() }
+            let pos = first.next
+            while pos < stage.len() {
+                if stage[pos] != 58 { return style_error() }
+                let item = try { atom(stage.clone(), pos + 1)? } catch { _ => { return style_error() } }
+                params.push(to_text(item.value.clone()))
+                pos = item.next
+            }
+            if !key.ends_with(".xsl") && !key.ends_with(".xslt") { continue }
+            if file.starts_with("\\\\") || file.starts_with("//") || file.contains("://") { return style_error() }
+            style = try { std.sys.Fs.read_text(file)? } catch { _ => { return style_error() } }
+            if style == "" || style.lower().contains(":include") || style.lower().contains(":import") { return style_error() }
+        }
+    }
+    let result = dispatch_live(c, aliases_json, store, computer, style, params, before)
+    for table in after { result.out = translate_text(result.out.clone(), table.clone()) }
+    result
 }
 
-fn dispatch_live(c: Command, aliases_json: std.json.Value, store: AliasStore, computer: str) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Stdio } {
+fn dispatch_live(c: Command, aliases_json: std.json.Value, store: AliasStore, computer: str, style: str, params: Vec<str>, before: Vec<str>) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Stdio } {
     let s = try { settings_for_command(default_settings(), c.clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
+    let session = s.clone()
     if !c.has_target { return fail_out(0xAC67, "A target alias is required.") }
     for m in c.modifiers.clone() {
         if m.scope is .VerbScope {
@@ -153,19 +207,72 @@ fn dispatch_live(c: Command, aliases_json: std.json.Value, store: AliasStore, co
         req = try { with_alias_view(req.clone(), c.clone(), store.defs[plan.def_idx.to_u64()].clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
     }
     let projection = c.properties.clone()
-    if c.verb is .List && req.display.len() > 0 && system_rank(req.display[0].src.clone()) < 10 {
+    if c.verb is .List && req.display.len() > 0 && (system_rank(req.display[0].src.clone()) < 10 || explicit_format(req.clone()) is .Some(_)) {
         for col in req.display.clone() { projection.push(col.src.clone()) }
     }
     let wql = "SELECT ${if projection.len() == 0 { "*" } else { joined(projection.clone()) }} FROM ${source}"
     if plan.selector != "" { wql.push(" WHERE ${plan.selector}") }
     let node = wide(computer)
-    let rows = try { Wmi.query(ns.clone(), wql)? } catch {
+    let fmt = to_text(explicit_format(req.clone()) ?? Vec.new()).lower()
+    let xml = style != "" || fmt == "rawxml" || fmt == "xml"
+    let html = fmt == "htable" || fmt == "hform" || fmt == "htable-sortby"
+    let mof = fmt == "mof" || fmt == "wmiclimofformat"
+    let stamp = if xml { start_time() } else { "" }
+    let components = ""
+    if xml && c.verb is .List && plan.def_idx >= 0 {
+        components = list_components(c.clone(), req.clone(), plan.clone(), ns, jlist(aliases_json.clone())[plan.def_idx.to_u64()].clone(), fmt)
+    }
+    let xml_mode: u32 = if xml { 1 } else { 0 }
+    let system = false
+    for field in projection.clone() { if to_text(field.clone()).starts_with("__") { system = true } }
+    if xml && system { xml_mode = 2 }
+    let rows = try { Wmi.query(ns.clone(), wql, xml_mode)? } catch {
         WmiError.Hr { step, code } => {
             let o = render_error(req.clone(), MgmtError { code: code.to_u32(), operation: wide(if step == "ConnectServer" { "connect" } else { "query" }), message: wide(status_msg(code.to_u32())) }, node.clone())
+            if html { return Live { status: code.to_u32(), out: html_instances(Vec.new(), computer, fmt == "hform", system), err: o.stderr.clone() } }
+            if xml {
+                let doc = command_xml(c, session, computer, stamp, components, Vec.new(), code.to_u32(), status_msg(code.to_u32()))
+                if style != "" { return apply_style(doc, style, params, code.to_u32(), o.stderr.clone()) }
+                return Live { status: code.to_u32(), out: xml_view(doc, fmt == "xml"), err: o.stderr.clone() }
+            }
             return Live { status: code.to_u32(), out: o.stdout.clone(), err: o.stderr.clone() }
         },
         WmiError.Bad { what } => { return fail_out(0xACB2, what.clone()) },
         WmiError.Input { code, what } => { return fail_out(code, what.clone()) },
+    }
+    if before.len() > 0 || fmt == "csv" || fmt == "" || fmt == "table" || fmt == "list" {
+        let i: u64 = 0
+        while i < rows.len() {
+            let j: u64 = 0
+            while j < rows[i].props.len() {
+                let p = rows[i].props[j].clone()
+                if p.cim == 102 || before.len() > 0 {
+                    rows[i].props[j].value = presentation_value(p.value.clone(), p.cim, before.clone(), fmt, has_modifier(req.clone(), "value"))
+                }
+                j += 1
+            }
+            if xml && before.len() > 0 { rows[i].xml = translated_values(rows[i].xml.clone(), before.clone()) }
+            i += 1
+        }
+    }
+    if xml {
+        let doc = command_xml(c, session, computer, stamp, components, rows.clone(), 0, "")
+        if style != "" { return apply_style(doc, style, params, 0, "") }
+        return Live { status: 0, out: xml_view(doc, fmt == "xml"), err: if rows.len() == 0 { "No Instance(s) Available.${NL}" } else { "" } }
+    }
+    if html || mof {
+        let text = if html { html_instances(rows.clone(), computer, fmt == "hform", system) } else { mof_instances(rows.clone(), system) }
+        return Live { status: 0, out: text, err: if rows.len() == 0 { "No Instance(s) Available.${NL}" } else { "" } }
+    }
+    if rows.len() > 0 && rows[0].embedded.len() > 0 {
+        let list = fmt == "list" || has_modifier(req.clone(), "value")
+        return Live { status: 0, out: embedded_text(rows, computer, fmt == "csv", list, system), err: "" }
+    }
+    if system && c.verb is .Get {
+        req.properties = Vec.new()
+        if rows.len() > 0 {
+            for p in rows[0].props.clone() { req.properties.push(wide(p.name.clone())) }
+        }
     }
     let o = render_objects(req, to_recs(rows), node)
     if o.unsupported { return fail_out(0xB7D0, "Output format is not supported.") }

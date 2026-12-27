@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 
-from parity import ROOT, REF, run
+from parity import ROOT, REF, run, comparable
 
 READ = re.compile(
     r"""\s*(?:os|path\s+win32_operatingsystem(?:=@)?)\s+"""
@@ -18,8 +18,11 @@ def check(case):
         raise ValueError(case["id"])
     reference = run(line, reference=True)
     actual = run(line)
+    raw_match = actual == reference
+    reference = comparable(line, reference)
+    actual = comparable(line, actual)
     diff = [key for key, a, b in zip(("status", "out", "err"), reference, actual) if a != b]
-    return dict(id=case["id"], category=case["category"], format=line.split("/")[-1]
+    return dict(raw_match=raw_match, id=case["id"], category=case["category"], format=line.split("/")[-1]
                 if "/" in line else "default", differences=diff)
 
 
@@ -32,4 +35,5 @@ if __name__ == "__main__":
     (ROOT / "out/reads.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
     for field in ("category", "format"):
         print(Counter((r[field], bool(r["differences"])) for r in rows))
-    print("Exact", sum(not r["differences"] for r in rows), "of", len(rows))
+    print("Exact", sum(r["raw_match"] for r in rows), "of", len(rows))
+    print("After normalizing XML STARTTIME", sum(not r["differences"] for r in rows), "of", len(rows))

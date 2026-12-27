@@ -1,5 +1,7 @@
 """Compare raw stdout, stderr and unsigned status with the pinned local Rust build."""
 import os
+import re
+from datetime import datetime
 import uuid
 import winreg
 from pathlib import Path
@@ -17,10 +19,22 @@ def run(line, data=b"", reference=False):
     return p.returncode, p.stdout, p.stderr
 
 
+def comparable(line, result):
+    """Mask only the generated local STARTTIME in the first COMMAND tag."""
+    status, out, err = result
+    if line.lower().endswith(("/format:rawxml", "/format:xml")):
+        pattern = rb'(STARTTIME="(?:<SPAN STYLE="color:black">)?)(\d\d-\d\d-\d{4}T\d\d:\d\d:\d\d)'
+        def replace(match):
+            datetime.strptime(match[2].decode("ascii"), "%m-%d-%YT%H:%M:%S")
+            return match[1] + b"TIME"
+        out = re.sub(pattern, replace, out, count=1)
+    return status, out, err
+
+
 def compare(line, data=b""):
     expected = run(line, data, True)
     actual = run(line, data)
-    if expected != actual:
+    if comparable(line, expected) != comparable(line, actual):
         for key, a, b in zip(("status", "stdout", "stderr"), expected, actual):
             if a != b:
                 print(line, key, repr(a)[:200], repr(b)[:200])
@@ -29,7 +43,47 @@ def compare(line, data=b""):
 
 
 ABSENT = "BloodAbsent_" + uuid.uuid4().hex
+XSL = REF / "tests/fixtures/xsl/parameters.xsl"
 CASES = [
+    f'os get Caption /format:"{XSL}"',
+    f'os get Caption /format:"{XSL}":"greeting=hello"',
+    "os list brief /format:xml",
+    "os list system /format:rawxml",
+    "os get __DERIVATION /format:csv",
+    "os get Caption /format:csv /translate:NoComma",
+    "os get Caption /translate:MissingTable",
+    "os get Caption /format:csv,list",
+    'os get Caption /format:csv:"foo=bar"',
+    "path Win32_SystemOperatingSystem get GroupComponent,PartComponent /format:rawxml",
+    "path Win32_SystemOperatingSystem get GroupComponent,PartComponent /format:csv",
+    "alias OS get Connection",
+    "alias OS get Connection /format:csv",
+    "alias OS get Connection /value",
+    "alias OS get Connection /format:rawxml",
+    "os get Caption,Version /format:htable",
+    "os get MUILanguages,Primary,OtherTypeDescription /format:hform",
+    "os get MUILanguages,Primary,OtherTypeDescription /format:mof",
+    "os get MUILanguages,Primary,OtherTypeDescription /format:xml",
+    "os get MUILanguages,Primary,OtherTypeDescription /format:rawxml",
+    "os get Caption /format:wmiclimofformat",
+    "os get Caption /format:texttablewsys",
+    "os get Caption /format:wmiclivalueformat",
+    "os get Caption /format:value",
+    "os where Primary=false get Caption /format:rawxml",
+    "path Win32_OperatingSystem=@ get Caption /format:xml",
+    "class Win32_Process call /?",
+    "class Win32_Service call /?",
+    "class Win32_Process call Create /?",
+    "class Win32_Process call GetOwner User=x /?",
+    "class Win32_Process call GetOwner Unknown=x /?",
+    "path Win32_Process call Missing /?",
+    "path Win32_Process call getowner /?",
+    "path Win32_OperatingSystem get Caption /?",
+    "path Win32_OperatingSystem get /?",
+    "class Win32_OperatingSystem set /?",
+    "path Win32_Process create /?",
+    "class __Namespace call /?",
+    "class MissingBloodClass call /?",
     "os get Caption,caption /format:csv",
     'path Win32_Process.Handle="0" assoc',
     "path Win32_OperatingSystem=@ get Caption",
@@ -108,6 +162,9 @@ def interactive_cycle():
 
 
 if __name__ == "__main__":
+    blocked = REF / "tests/fixtures/xsl/script.xsl"
+    if run(f'os get Caption /format:"{blocked}"')[0] != 0xACB2:
+        raise RuntimeError("Script stylesheet was not rejected")
     tests = [(line, b"") for line in CASES] + PROMPTS
     passed = sum(compare(*case) for case in tests)
     print(f"Reference comparisons {passed}/{len(tests)}")

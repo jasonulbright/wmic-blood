@@ -1,0 +1,125 @@
+namespace wmicport
+
+fn visible_props(row: Row, system: bool) -> Vec<WProp> {
+    let props: Vec<WProp> = Vec.new()
+    for p in row.props {
+        if system || !p.name.starts_with("__") { props.push(p.clone()) }
+    }
+    props
+}
+
+fn span_mof(kind: str, text: str) -> str { "<SPAN CLASS=\"mof${kind}\">${text}</SPAN>" }
+
+fn mof_scalar(v: Value, ty: str) -> str {
+    let raw = render_value(v)
+    if ty == "string" || ty == "datetime" || ty == "char16" {
+        let text = escaped_text(join(raw.split_whitespace(), " "))
+        if ty == "char16" { return span_mof("char", "'${text}'") }
+        return span_mof("string", "\"${text}\"")
+    }
+    span_mof("value", escaped_text(raw))
+}
+
+fn mof_field(p: WProp) -> str {
+    let ty = cim_name(p.cim)
+    let out = "<DD>${NL}<DIV CLASS=\"mofproperty\">${NL}<SPAN CLASS=\"mofqualifierset\"> </SPAN>${NL}"
+    out.push(span_mof("keyword", ty))
+    out.push(NL)
+    out.push(span_mof("property", escaped_text(p.name.clone())))
+    out.push(NL)
+    if (p.cim & 0x2000) != 0 {
+        out.push(span_mof("symbol", "["))
+        out.push(span_mof("symbol", "]"))
+        out.push(NL)
+    }
+    if !(p.value is .Null) {
+        out.push(span_mof("symbol", "="))
+        match p.value.clone() {
+            .List(items) => {
+                let rendered: Vec<str> = Vec.new()
+                for item in items { rendered.push(mof_scalar(item.clone(), ty)) }
+                out.push(span_mof("symbol", "{"))
+                out.push(join(rendered, ","))
+                out.push(span_mof("symbol", "}"))
+                out.push(NL)
+            },
+            _ => { out.push(mof_scalar(p.value.clone(), ty)) },
+        }
+    }
+    out.push(span_mof("symbol", ";"))
+    out.push("<BR />${NL}</DIV>${NL}</DD>${NL}")
+    out
+}
+
+fn mof_instances(rows: Vec<Row>, system: bool) -> str {
+    let out = ""
+    for row in rows {
+        let class = escaped_text(prop_text(row.clone(), "__CLASS") ?? "")
+        out.push("<DIV CLASS=\"mofinstance\">${NL}<SPAN CLASS=\"mofqualifierset\"> <br /></SPAN>${NL}")
+        out.push(span_mof("keyword", "instance of"))
+        out.push(" ${class} ")
+        out.push(span_mof("symbol", "{"))
+        out.push("<BR /> <DL> ")
+        let props = visible_props(row.clone(), system)
+        for array in [false, true] {
+            for p in props.clone() {
+                if ((p.cim & 0x2000) != 0) == array && (p.cim & 0xFFF) != 102 { out.push(mof_field(p.clone())) }
+            }
+        }
+        out.push("</DL>${NL}")
+        out.push(span_mof("symbol", "};"))
+        out.push("${NL}</DIV>${NL}")
+    }
+    out.push(NL)
+    out
+}
+
+const DOT_CELL: str = "<span style=\"height:1px;overflow-y:hidden\">.</span>"
+const HTML_HEAD: str = "<tr style=\"background-color:#a0a0ff;font:10pt Tahoma;font-weight:bold;\" align=\"left\">"
+
+fn stripe(i: u64) -> str {
+    let color = if i % 2 == 0 { "e0f0f0" } else { "f0f0f0" }
+    "<tr style=\"background-color:#${color};font:10pt Tahoma;\">"
+}
+
+fn html_cell(p: WProp) -> str {
+    let text = escaped_text(render_value(p.value.clone()))
+    if (p.cim & 0x2000) != 0 { text = "${NL}\t${text}${NL}" }
+    "<td>${text}${DOT_CELL}</td>${NL}"
+}
+
+fn html_instances(rows: Vec<Row>, computer: str, form: bool, system: bool) -> str {
+    let node = escaped_text(computer)
+    let class = if rows.len() == 0 { "" } else { escaped_text(prop_text(rows[0].clone(), "__CLASS") ?? "") }
+    let out = "<html>${NL}<H3>"
+    if form { out.push("Node: ${node} - ") }
+    out.push("${rows.len()} Instances of ${class}</H3>${NL}<table border=\"1\">")
+    if !form {
+        out.push("${NL}${HTML_HEAD}${NL}<td>Node</td>${NL}")
+        if rows.len() > 0 {
+            for p in visible_props(rows[0].clone(), system) { out.push("<td>${escaped_text(p.name.clone())}</td>${NL}") }
+        }
+        out.push("</tr>${NL}${stripe(0)}")
+    }
+    if rows.len() > 0 { out.push(NL) }
+    let i: u64 = 0
+    for row in rows {
+        i += 1
+        if form {
+            out.push("${HTML_HEAD}<td colspan=\"2\">INSTANCE${DOT_CELL}</td></tr>${NL}")
+            out.push("<tr style=\"background-color:#c0c0c0;font:8pt Tahoma;\">${NL}<td>Property Name</td><td>Value</td>${NL}</tr>${NL}")
+        } else { out.push("${stripe(i)}${NL}<td align=\"left\">${node}</td>${NL}") }
+        let j: u64 = 0
+        for p in visible_props(row.clone(), system) {
+            j += 1
+            if form { out.push("${stripe(j)}${NL}<td>${escaped_text(p.name.clone())}</td>${NL}") }
+            out.push(html_cell(p.clone()))
+            if form { out.push("</tr>${NL}") }
+        }
+        if form { out.push("<tr style=\"background-color:#ffffff;font:10pt Tahoma;font-weight:bold;\"><td colspan=\"2\">${DOT_CELL}</td></tr>${NL}") }
+        else { out.push("</tr>${NL}") }
+    }
+    if !form { out.push("</tr>${NL}") }
+    out.push("</table>${NL}</html>${NL}${NL}")
+    out
+}

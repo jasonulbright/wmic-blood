@@ -115,11 +115,11 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.I
         std.sys.Stdio.write_out(out)?
         return
     }
-    if mode == "live" {
+    if mode == "live" || mode == "schema-help" {
         provide { std.Unsafe } {
             provide { wmicport.Com, wmicport.Vt } {
                 provide { wmicport.Wmi.Com } {
-                    let r = try { run_live(arg(1), arg(2), arg(3))? } catch {
+                    let r = try { run_live(arg(1), arg(2), arg(3), mode == "schema-help")? } catch {
                         std.sys.IoError { .. } => Live { status: 2, out: "", err: "io error\r\n" },
                         std.json.Bad { .. } => Live { status: 2, out: "", err: "json error\r\n" },
                     }

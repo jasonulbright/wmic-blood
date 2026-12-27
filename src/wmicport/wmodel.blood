@@ -26,14 +26,16 @@ pub enum Value {
 
 pub struct WProp { name: str, cim: u32, value: Value }
 
-pub struct Row { props: Vec<WProp> }
+pub struct Row { props: Vec<WProp>, xml: str, embedded: Vec<Vec<WProp>> }
 
 /// What the port's command layer asks of a backend. A layer answers it: COM on Windows, a fake in tests.
 pub service wmicport.Wmi {
+    fn transform(xml: str, style: str, params: Vec<str>) -> Option<str>;
+    fn schema(ns: str, class: str, methods: bool) -> Schema fails { WmiError };
     fn confirm(prompt: str) -> bool;
     fn validate(ns: str, class: str, method: str, args: Vec<Arg>) -> bool fails { WmiError };
     fn object(ns: str, path: str) -> Row fails { WmiError };
-    fn query(ns: str, wql: str) -> Vec<Row> fails { WmiError };
+    fn query(ns: str, wql: str, xml_mode: u32) -> Vec<Row> fails { WmiError };
     fn call(ns: str, path: str, method: str) -> Row fails { WmiError };
     /// Whether `class` has `method`, and whether it is static.
     fn method_info(ns: str, class: str, method: str) -> MethodInfo fails { WmiError };
@@ -102,6 +104,18 @@ pub fn render_rows(rows: Vec<Row>) -> str {
 
 /// Fixed answers for tests. The class `Nope` fails with WBEM_E_INVALID_CLASS.
 pub layer wmicport.Wmi.Fake: wmicport.Wmi {
+    fn transform(xml: str, style: str, params: Vec<str>) -> Option<str> {
+        let _ = xml
+        let _ = style
+        let _ = params
+        .None
+    }
+    fn schema(ns: str, class: str, methods: bool) -> Schema fails { WmiError } {
+        let _ = ns
+        let _ = class
+        let _ = methods
+        Schema { props: Vec.new(), methods: Vec.new() }
+    }
     fn validate(ns: str, class: str, method: str, args: Vec<Arg>) -> bool fails { WmiError } {
         let _ = ns
         let _ = class
@@ -114,10 +128,11 @@ pub layer wmicport.Wmi.Fake: wmicport.Wmi {
         let _ = ns
         let props: Vec<WProp> = Vec.new()
         props.push(WProp { name: "__PATH", cim: 8, value: Value.Text { v: path.clone() } })
-        Row { props }
+        Row { props, xml: "", embedded: Vec.new() }
     }
-    fn query(ns: str, wql: str) -> Vec<Row> fails { WmiError } {
+    fn query(ns: str, wql: str, xml_mode: u32) -> Vec<Row> fails { WmiError } {
         let _ = ns
+        let _ = xml_mode
         if wql.contains("Nope") {
             fail WmiError.Hr { step: "Next", code: -2147217392 }
         }
@@ -133,7 +148,7 @@ pub layer wmicport.Wmi.Fake: wmicport.Wmi {
         ips.push(Value.Text { v: "10.0.0.2" })
         ips.push(Value.Text { v: "fe80::1" })
         props.push(WProp { name: "IPAddress", cim: 8200, value: Value.List { v: ips } })
-        rows.push(Row { props })
+        rows.push(Row { props, xml: "", embedded: Vec.new() })
         rows
     }
     fn call(ns: str, path: str, method: str) -> Row fails { WmiError } {
@@ -142,7 +157,7 @@ pub layer wmicport.Wmi.Fake: wmicport.Wmi {
         let _ = method
         let props: Vec<WProp> = Vec.new()
         props.push(WProp { name: "ReturnValue", cim: 19, value: Value.Int { v: 0 } })
-        Row { props }
+        Row { props, xml: "", embedded: Vec.new() }
     }
 
     fn method_info(ns: str, class: str, method: str) -> MethodInfo fails { WmiError } {

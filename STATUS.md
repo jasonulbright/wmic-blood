@@ -15,18 +15,17 @@ Updated 2026-12-27. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `1
 | System properties (`SYSTEM` view) | 21 of 21 live comparisons | [14](docs/14-system-properties-result.md) |
 | Verbs `call`, `set`, `create`, `delete` | 33 of 33 live comparisons (5 byte-exact against Microsoft captures, the rest read back through CIM) | [15](docs/15-verbs-result.md) |
 | Derived verbs, associations, typed arrays and floats, class writes and confirmation | 15 unit tests, 31 targeted Rust comparisons and 6 environment steps pass | [16](docs/16-live-parity.md) |
+| Class and path help, advanced formats | 40 of 40 schema help captures, 70 targeted Rust comparisons and 17 unit tests pass | [17](docs/17-help-formats.md) |
 
-All 1,036 selected provider-free checks pass. The expanded [audit](docs/16-live-parity.md) found 46 controller differences across 22 capture sets. The local Rust comparison matched 352 of 672 OS reads, including every default, table, value and CSV case.
+All 1,036 selected provider-free checks pass. The [latest audit](docs/17-help-formats.md) reports 1,182 exact capture matches, nine differences and 1,087 deferred cases. Of 672 live Rust reads, 669 matched exactly and three differed only in XML start time.
 
-## Not done
+## Remaining work
 
-- `get` of a named system property (`os get __DERIVATION`).
-- Native success tests for schema changes, live DNS cache flush, embedded object arguments and interactive shell sessions.
-- Class and path help, trace output and other controller differences in report 16.
-- XSL formats, MOF, `rawxml`.
-- Exact float output, remote nodes, `/REPEAT`, `/EVERY`, output redirection, console code-page encoding.
-- `/NODE:@file` node lists.
+- Live success tests for schema changes, live DNS cache flush, embedded object arguments and interactive shell sessions.
+- Trace output, credential prompts, console encoding and node file lists.
+- Arbitrary format chains, HTML sort parameters and nested object arrays. Custom XSLT is limited to local stylesheets without scripts or imports.
+- Exact float output, remote nodes, `/REPEAT`, `/EVERY` and output redirection.
 
 ## Run the checks
 
-`pwsh tools/test-all.ps1` (see [README.md](README.md)).
+Run `pwsh tools/test-all.ps1 -Audit` for the full comparison. See [README.md](README.md).

@@ -95,7 +95,7 @@ fn select_paths(ns: str, plan: Plan) -> Vec<str> needs { wmicport.Wmi } fails { 
     if plan.has_path { out.push(plan.path.clone()); return out }
     let wql = "SELECT __PATH FROM ${plan.class}"
     if plan.selector != "" { wql.push(" WHERE ${plan.selector}") }
-    for r in Wmi.query(ns, wql)? {
+    for r in Wmi.query(ns, wql, 0)? {
         match prop_text(r.clone(), "__PATH") { .Some(t) => { out.push(t.clone()) }, .None => {} }
     }
     out

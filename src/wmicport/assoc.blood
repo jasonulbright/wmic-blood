@@ -69,7 +69,7 @@ fn run_assoc(c: Command, ns: str, original: Plan, computer: str) -> Live needs {
     for path in paths {
         rows.push(path_row(path.clone()))
         let q = assoc_query(path.clone(), c.clone(), plan.class_mode)
-        let found = try { Wmi.query(ns, q)? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
+        let found = try { Wmi.query(ns, q, 0)? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
         if found.len() == 0 { err.push("${path} - No Associator(s) Available.\r\r\n") }
         for r in to_recs(found) { rows.push(path_row(assoc_line(r.clone()))) }
     }

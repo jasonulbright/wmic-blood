@@ -1,7 +1,9 @@
-"""Account for every Microsoft capture without executing fixture commands."""
+"""Account for every Microsoft capture through the controller and read-only help path."""
 import base64
 from collections import Counter
 import io
+import os
+import re
 import json
 from pathlib import Path
 import subprocess
@@ -18,6 +20,15 @@ def stream(folder, case, name):
     return base64.b64decode(case[name + "_base64"])
 
 
+def record(row, case, folder, status, out, err):
+    checks = dict(status=int(status) == case["exit_status"],
+                  stdout=out == stream(folder, case, "stdout"),
+                  stderr=err == stream(folder, case, "stderr"))
+    row["result"] = "exact" if all(checks.values()) else "different"
+    if not all(checks.values()):
+        row["differences"] = [k for k, v in checks.items() if not v]
+
+
 def audit():
     batch, rows, pending = [], [], []
     for path in sorted((REF / "tests/fixtures").glob("*/capture.json")):
@@ -28,6 +39,12 @@ def audit():
             args = base64.b64decode(case["arguments_utf16_base64"]).decode("utf-16le")
             if row["suite"] == "interactive-reference" or not args.strip():
                 row["result"] = "shell"
+                continue
+            if re.match(r"^(?:/namespace:\\root\\WmicCompatMissingNamespace )?(class|path) ", args, re.I) and args.endswith(("/?", "-?")):
+                proc = subprocess.run([OUT / "wmicport.exe", "schema-help", REF / "assets",
+                                       args, os.environ["COMPUTERNAME"]], capture_output=True, timeout=30)
+                row["layer"] = "help"
+                record(row, case, path.parent, proc.returncode, proc.stdout, proc.stderr)
                 continue
             batch.append(dict(node=data["profile"]["computer"], args=args))
             pending.append((path.parent, case, row))
@@ -45,12 +62,7 @@ def audit():
         if status == b"provider":
             row["result"] = "provider"
             continue
-        checks = dict(status=int(status) == case["exit_status"],
-                      stdout=out == stream(folder, case, "stdout"),
-                      stderr=err == stream(folder, case, "stderr"))
-        row["result"] = "exact" if all(checks.values()) else "different"
-        if not all(checks.values()):
-            row["differences"] = [k for k, v in checks.items() if not v]
+        record(row, case, folder, int(status), out, err)
     if buf.read():
         raise ValueError("Unexpected extra result")
     (OUT / "audit.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")

@@ -129,7 +129,7 @@ pub fn run_command(raw: Vec<u16>, interactive: bool, store: AliasStore, msgs: Me
                 _ => {},
             }
         }
-        let text = try { render_help(parsed.clone(), store.clone(), msgs.clone())? } catch { e => { return emit_err("${to_text(wide(e.message.clone()))}\r\r\n", e.code) } }
+        let text = try { render_help(parsed.clone(), store.clone(), msgs.clone())? } catch { e => { return emit_resolve_error(e.clone()) } }
         return Outcome { status: 0, out: text, err: "", needs_provider: false }
     }
     if parsed.verb is .Exit || parsed.verb is .Interactive { return none }

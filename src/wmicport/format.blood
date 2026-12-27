@@ -74,3 +74,47 @@ pub fn check_format_spec(value: Vec<u16>) fails { ParseError } {
         continue(dummy)
     }
 }
+
+fn translate_text(text: str, table: str) -> str {
+    if table == "nocomma" { return text.replace(",", " ") }
+    let gt = text.replace("&gt;", ">")
+    gt.replace("&lt;", "<")
+}
+
+fn presentation_value(v: Value, cim: u32, tables: Vec<str>, fmt: str, list: bool) -> Value {
+    match v.clone() {
+        .Text(text) => {
+            let t = text.clone()
+            for table in tables { t = translate_text(t.clone(), table.clone()) }
+            if cim == 102 {
+                if t.ends_with("=@") { t = sub(t.clone(), 0, t.len() - 2).clone() }
+                else if fmt == "csv" { t.push(",") }
+                if fmt == "csv" || fmt == "list" || list { t = "\"${t}\"" }
+            }
+            Value.Text { v: t.clone() }
+        },
+        .List(items) => {
+            let values: Vec<Value> = Vec.new()
+            for item in items { values.push(presentation_value(item.clone(), cim & 0xFFF, tables.clone(), fmt, list)) }
+            Value.List { v: values }
+        },
+        _ => v.clone(),
+    }
+}
+
+fn translated_values(fragment: str, tables: Vec<str>) -> str {
+    let parts = fragment.split("<VALUE>")
+    let out = parts[0].clone()
+    let i: u64 = 1
+    while i < parts.len() {
+        let chunk = parts[i].clone()
+        let end = find_str(chunk.clone(), "</VALUE>")
+        let value = sub(chunk.clone(), 0, end).clone()
+        for table in tables.clone() { if table == "nocomma" { value = translate_text(value.clone(), table.clone()) } }
+        out.push("<VALUE>")
+        out.push(value)
+        out.push(sub(chunk.clone(), end, chunk.len()))
+        i += 1
+    }
+    out
+}
