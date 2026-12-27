@@ -71,11 +71,18 @@ if ($full.Code -eq 0 -and $full.Err -eq '' -and (& $strip $full.Out) -ceq (& $st
 # os list system: system properties built from CimClass and CimSystemProperties
 $cls = Get-CimClass Win32_OperatingSystem
 $chain = @(); $n = $cls.CimSuperClassName; while ($n) { $chain += $n; $n = (Get-CimClass $n).CimSuperClassName }
+$query = [Management.ManagementObjectSearcher]::new('ROOT\CIMV2', 'SELECT __CLASS,__DERIVATION,__DYNASTY,__GENUS,__NAMESPACE,__PATH,__PROPERTY_COUNT,__RELPATH,__SERVER,__SUPERCLASS FROM Win32_OperatingSystem')
+try {
+    $system = @{}
+    foreach ($item in $query.Get()) {
+        foreach ($property in $item.SystemProperties) { $system[$property.Name] = $property.Value }
+    }
+} finally { $query.Dispose() }
 $srv = $os.CimSystemProperties.ServerName
 $sysExpect = "$nl$nl" + ((
-  "__PATH=\\$srv\root\cimv2:Win32_OperatingSystem=@", '__NAMESPACE=root\cimv2', "__SERVER=$srv",
-  ('__DERIVATION={' + (($chain | ForEach-Object { '"' + $_ + '"' }) -join ',') + '}'), "__PROPERTY_COUNT=$($cls.CimClassProperties.Count)",
-  '__RELPATH=Win32_OperatingSystem=@', "__DYNASTY=$($chain[-1])", "__SUPERCLASS=$($cls.CimSuperClassName)", '__CLASS=Win32_OperatingSystem', '__GENUS=2'
+  "__PATH=\\$srv\ROOT\CIMV2:Win32_OperatingSystem=@", '__NAMESPACE=ROOT\CIMV2', "__SERVER=$srv",
+  ('__DERIVATION={' + (($chain | ForEach-Object { '"' + $_ + '"' }) -join ',') + '}'), "__PROPERTY_COUNT=$($system.__PROPERTY_COUNT)",
+  '__RELPATH=Win32_OperatingSystem=@', "__DYNASTY=$($system.__DYNASTY)", "__SUPERCLASS=$($cls.CimSuperClassName)", '__CLASS=Win32_OperatingSystem', '__GENUS=2'
 ) -join $nl) + "$nl$nl$nl$nl"
 $sys = Run 'os list system /format:list'
 if ($sys.Code -eq 0 -and $sys.Out -ceq $sysExpect) { $pass++ } else { $fail++; "MISMATCH os list system /format:list"; "  got =" + ($sys.Out -replace "`r",'' -replace "`n",' | '); "  want=" + ($sysExpect -replace "`r",'' -replace "`n",' | ') }
@@ -87,8 +94,8 @@ $badOk = ($bad.Err -ceq "Node - $node${nl}ERROR:${nl}Description = Invalid query
 if ($badOk) { $pass++ } else { $fail++; "MISMATCH invalid property: code=$($bad.Code) err=[$($bad.Err -replace "`r",'\r')]" }
 # Verbs: output against the Microsoft captures (host name swapped), then real writes checked through CIM.
 $cap = Join-Path (Split-Path $Assets -Parent) 'tests\fixtures\method-reference'
-# WMI reports the namespace in its own case; this host says root\cimv2, the capture host ROOT\CIMV2.
-function CapText($id, $ext) { $f = Join-Path $cap "$id.$ext.bin"; if (Test-Path $f) { [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f)) -replace 'DESKTOP-N4H9E7R', $node -replace 'ROOT\\CIMV2', 'root\cimv2' }  else { $null } }
+# Alias connections preserve the namespace spelling in the metadata.
+function CapText($id, $ext) { $f = Join-Path $cap "$id.$ext.bin"; if (Test-Path $f) { [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f)) -replace 'DESKTOP-N4H9E7R', $node }  else { $null } }
 $capCases = [ordered]@{
   'getowner-pid0' = 'process where ProcessId=0 call GetOwner'; 'getowner-empty' = 'process where ProcessId=4294967295 call GetOwner'
   'getowner-static' = 'class Win32_Process call GetOwner'; 'invalid-method' = 'os call WmicCompatMissingMethod'; 'call-missing-method' = 'process call'
@@ -122,3 +129,5 @@ $ev = Run 'environment create name=1'
 if ($ev.Code -eq 2147749896 -and $ev.Err -ceq "ERROR:${nl}Description = Invalid parameter$nl") { $pass++ } else { $fail++; "MISMATCH create with missing properties: code=$($ev.Code) err=[$($ev.Err -replace "`r",'\r')]" }
 $ns = Run 'os get Caption'
 "live comparison: pass=$pass fail=$fail"
+
+if ($fail -ne 0) { exit 1 }

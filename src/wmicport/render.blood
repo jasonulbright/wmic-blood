@@ -1,8 +1,7 @@
 namespace wmicport
 
 // Port of the plain renderers of wmic-compat src/render: table, list (/value), csv, the empty-result
-// text, the query-failure diagnostic and display_value. XSL transforms, MOF, associations, methods and
-// write operations are not ported. Real32 and Real64 values arrive here as already formatted text.
+// text, the query-failure diagnostic and display_value. Real values arrive as formatted text.
 
 pub enum Cim { Null, Str { s: Vec<u16> }, Bool { b: bool }, Num { text: str }, Char { u: u16 }, Arr { items: Vec<Cim> } }
 
@@ -129,7 +128,9 @@ pub fn columns(req: RReq, objects: Vec<Rec>) -> Vec<Col> {
                         if !found && eq_ic_w(p.name.clone(), name.clone()) { canonical = p.name.clone(); found = true }
                     }
                 }
-                cols.push(Col { name: canonical.clone(), src: canonical.clone() })
+                let duplicate = false
+                for col in cols.clone() { if eq_ic_w(col.name.clone(), canonical.clone()) { duplicate = true } }
+                if !duplicate { cols.push(Col { name: canonical.clone(), src: canonical.clone() }) }
             }
         }
     } else if req.display.len() > 0 {
@@ -137,6 +138,10 @@ pub fn columns(req: RReq, objects: Vec<Rec>) -> Vec<Col> {
     } else {
         cols = all_columns(objects.clone())
     }
+    sort_columns(cols)
+}
+
+fn sort_columns(cols: Vec<Col>) -> Vec<Col> {
     // stable insertion sort by (system rank, lowercase name)
     let sorted: Vec<Col> = Vec.new()
     for c in cols {

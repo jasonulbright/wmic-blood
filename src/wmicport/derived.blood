@@ -1,0 +1,52 @@
+namespace wmicport
+
+/// The stock external verb has one fixed executable and one fixed argument.
+fn flush_dns() -> u32 needs { wmicport.Com } {
+    let dir: [u16; 260] = [0; 260]
+    let n = Com.system_dir(mut dir, 260)
+    if n == 0 || n >= 260 { return 0x80070002 }
+    let path: Vec<u16> = Vec.new()
+    let i: u64 = 0
+    while i < n.to_u64() { path.push(dir[i]); i += 1 }
+    let exe = wwide("${to_text(path)}\\ipconfig.exe")
+    let name = wwide("ipconfig")
+    let arg1 = wwide("/FlushDns")
+    Com.spawn_wait(0, exe, name, arg1, 0).to_u32()
+}
+
+fn derived(ns: str, plan: Plan, v: AVerb, aliases_json: std.json.Value, store: AliasStore, computer: str) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Stdio } {
+    let paths = try { select_paths(ns, plan.clone())? } catch { e => { return werr(e.clone(), Verb.Call, plan.class.clone(), "", "", "") } }
+    let result = Live { status: 0, out: "", err: "" }
+    for path in paths {
+        if v.derivation.lower() == "ipconfig /flushdns" && v.name.lower() == "flushdns" && plan.class.lower() == "win32_networkadapterconfiguration" {
+            result.status = flush_dns()
+        } else if v.derivation.lower().starts_with("wmic ") || v.derivation.lower().starts_with("wmic.exe ") {
+            let expanded = v.derivation.replace("#__PATH", path.clone())
+            if expanded.contains("#") {
+                let row = try { Wmi.object(ns, path.clone())? } catch { e => { return werr(e.clone(), Verb.Call, path.clone(), "", "", "") } }
+                for prop in row.props {
+                    match prop.value.clone() {
+                        .Text(value) => { expanded = expanded.replace("#${prop.name}", value.clone()) },
+                        _ => {},
+                    }
+                }
+            }
+            result.out.push("\r\n")
+            let child = try { parse_command(wide(expanded), false)? } catch { e => {
+                result.err.push(e.message.clone())
+                result.err.push(nls())
+                result.out.push("\r\n")
+                continue
+            } }
+            // A derived read must never become a write or recursively launch another verb.
+            if !(child.verb is .Assoc || child.verb is .Get || child.verb is .List) {
+                return fail_out(0xB7D0, "Unsupported alias derivation.")
+            }
+            let r = dispatch_live(child, aliases_json, store, computer)
+            result.out.push(r.out)
+            result.err.push(r.err)
+            result.out.push("\r\n")
+        } else { return fail_out(0xB7D0, "Unsupported alias derivation.") }
+    }
+    result
+}

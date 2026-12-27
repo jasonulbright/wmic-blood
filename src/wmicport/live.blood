@@ -1,7 +1,6 @@
 namespace wmicport
 
-// The join: parse a command line, resolve the alias target, run the query over COM and render the
-// rows with the ported renderers. Only `<alias> get [props] [where] [/value|/format:csv|list|table]`.
+// Resolve a local command before dispatch to the COM backend.
 
 pub struct Live { status: u32, out: str, err: str }
 
@@ -71,14 +70,26 @@ fn with_alias_view(req: RReq, c: Command, def: AliasDef) -> RReq fails { ParseEr
 fn fail_out(code: u32, msg: str) -> Live { Live { status: code, out: "", err: "${msg}\r\r\n" } }
 
 /// `line` is the command after `wmic`. `computer` is the local node name.
-pub fn run_live(assets: str, line: str, computer: str) -> Live needs { wmicport.Wmi, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+pub fn run_live(assets: str, line: str, computer: str) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
     let aliases_json = load_json("${assets}/aliases.json")?
     let store = load_aliases(aliases_json.clone())
     let c = try { parse_command(wide("wmic ${line}"), false)? } catch { e => { return fail_out(e.code, e.message.clone()) } }
+    dispatch_live(c, aliases_json, store, computer)
+}
+
+fn dispatch_live(c: Command, aliases_json: std.json.Value, store: AliasStore, computer: str) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Stdio } {
     let s = try { settings_for_command(default_settings(), c.clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
     if !c.has_target { return fail_out(0xAC67, "A target alias is required.") }
-    if s.interactive { return fail_out(0xB7D0, "Interactive confirmation is not supported.") }
-    let supported = c.verb is .Get || c.verb is .List || c.verb is .Call || c.verb is .Set || c.verb is .Create || c.verb is .Delete
+    for m in c.modifiers.clone() {
+        if m.scope is .VerbScope {
+            if m.name == "nointeractive" { s.interactive = false }
+            if m.name == "interactive" {
+                s.interactive = match m.value.clone() { .Missing => true, .Value { v } => eq_ic(v.clone(), "on"), _ => false }
+            }
+        }
+    }
+    if s.explicit_nodes { return fail_out(0xB7D0, "Explicit nodes are not supported.") }
+    let supported = c.verb is .Assoc || c.verb is .Get || c.verb is .List || c.verb is .Call || c.verb is .Set || c.verb is .Create || c.verb is .Delete
     if !supported || c.help { return fail_out(0xB7D0, "This verb is not supported.") }
     let plan = Plan { class: "", class_mode: false, has_path: false, path: "", selector: to_text(c.selector ?? Vec.new()), from_alias: false, def_idx: -1 }
     match c.target.clone() {
@@ -87,7 +98,27 @@ pub fn run_live(assets: str, line: str, computer: str) -> Live needs { wmicport.
             if at < 0 { return Live { status: 0xAC67, out: "", err: "${to_text(name.clone())} - Alias not found.\r\r\n" } }
             let ok = try { validate_method_arguments(store.clone(), c.clone())? } catch { e => { let o = emit_resolve_error(e.clone()); return Live { status: o.status, out: o.out, err: o.err } } }
             let entry = jlist(aliases_json.clone())[at.to_u64()].clone()
-            plan.class = class_of(jstr_or(jget(entry, "Target"), ""))
+            plan.class = class_of(jstr_or(jget(entry.clone(), "Target"), ""))
+            if !s.explicit_namespace {
+                s.ns = wide(jstr_or(jget(jget(entry.clone(), "Connection"), "NameSpace"), to_text(s.ns.clone())))
+            }
+            if c.positionals.len() > 0 {
+                let template = jstr_or(jget(entry.clone(), "PWhere"), "").trim()
+                if template == "" { return fail_out(0xABEA, "'PWhere' expression for the alias undefined.") }
+                let pos = to_text(c.positionals[0].clone())
+                if c.positionals.len() != 1 || plan.selector != "" { return fail_out(0x80041017, "Invalid query") }
+                if pos.contains(".") && pos.contains("=") {
+                    if pos.split(".")[0].lower() != plan.class.lower() { return fail_out(0x80041017, "Invalid query") }
+                    plan.path = pos
+                    plan.has_path = true
+                } else {
+                    if !template.lower().starts_with("where ") {
+                        return fail_out(0x80041017, "Invalid query")
+                    }
+                    let predicate = template[6..template.len()].clone().replace("#", pos)
+                    plan.selector = predicate.clone()
+                }
+            }
             plan.from_alias = true
             plan.def_idx = at
         },
@@ -102,15 +133,31 @@ pub fn run_live(assets: str, line: str, computer: str) -> Live needs { wmicport.
             plan.class_mode = true
         },
     }
+    if plan.has_path && plan.selector != "" { return fail_out(0x80041017, "Invalid query") }
+    if !plan.from_alias && c.positionals.len() != 0 { return fail_out(0x80041017, "Invalid query") }
     let ns = to_text(s.ns.clone())
-    if c.verb is .Call { return run_call(c.clone(), ns, plan.clone(), store.clone()) }
-    if c.verb is .Set || c.verb is .Create || c.verb is .Delete { return run_write(c.clone(), ns, plan.clone()) }
-    let wql = "SELECT ${if c.properties.len() == 0 { "*" } else { joined(c.properties.clone()) }} FROM ${plan.class}"
-    if plan.selector != "" { wql.push(" WHERE ${plan.selector}") }
+    if c.verb is .Assoc { return run_assoc(c.clone(), ns, plan.clone(), computer) }
+    if c.verb is .Call && plan.def_idx >= 0 {
+        let requested = c.method.clone() ?? Vec.new()
+        for v in store.defs[plan.def_idx.to_u64()].verbs.clone() {
+            if v.vtype == 2 && eq_cli(requested.clone(), v.name.clone()) {
+                return derived(ns, plan.clone(), v.clone(), aliases_json, store, computer)
+            }
+        }
+    }
+    if c.verb is .Call { return run_call(c.clone(), ns, plan.clone(), store.clone(), s.interactive) }
+    if c.verb is .Set || c.verb is .Create || c.verb is .Delete { return run_write(c.clone(), ns, plan.clone(), s.interactive) }
+    let source = if plan.has_path { plan.path.clone() } else { plan.class.clone() }
     let req = req_from_command(c.clone())
     if plan.def_idx >= 0 {
         req = try { with_alias_view(req.clone(), c.clone(), store.defs[plan.def_idx.to_u64()].clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
     }
+    let projection = c.properties.clone()
+    if c.verb is .List && req.display.len() > 0 && system_rank(req.display[0].src.clone()) < 10 {
+        for col in req.display.clone() { projection.push(col.src.clone()) }
+    }
+    let wql = "SELECT ${if projection.len() == 0 { "*" } else { joined(projection.clone()) }} FROM ${source}"
+    if plan.selector != "" { wql.push(" WHERE ${plan.selector}") }
     let node = wide(computer)
     let rows = try { Wmi.query(ns.clone(), wql)? } catch {
         WmiError.Hr { step, code } => {

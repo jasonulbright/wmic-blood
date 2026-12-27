@@ -14,15 +14,17 @@ Updated 2026-12-27. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `1
 | Alias formats (`list brief`, `list full`, `/format:list`) | 28 render comparisons, 20 live comparisons | [13](docs/13-alias-formats-result.md) |
 | System properties (`SYSTEM` view) | 21 of 21 live comparisons | [14](docs/14-system-properties-result.md) |
 | Verbs `call`, `set`, `create`, `delete` | 33 of 33 live comparisons (5 byte-exact against Microsoft captures, the rest read back through CIM) | [15](docs/15-verbs-result.md) |
+| Derived verbs, associations, typed arrays and floats, class writes and confirmation | 15 unit tests, 31 targeted Rust comparisons and 6 environment steps pass | [16](docs/16-live-parity.md) |
 
-All 1,036 provider-free Microsoft WMIC reference cases match byte for byte.
+All 1,036 selected provider-free checks pass. The expanded [audit](docs/16-live-parity.md) found 46 controller differences across 22 capture sets. The local Rust comparison matched 352 of 672 OS reads, including every default, table, value and CSV case.
 
 ## Not done
 
 - `get` of a named system property (`os get __DERIVATION`).
-- `assoc`, derived verbs, `/INTERACTIVE`, array and float arguments.
+- Native success tests for schema changes, live DNS cache flush, embedded object arguments and interactive shell sessions.
+- Class and path help, trace output and other controller differences in report 16.
 - XSL formats, MOF, `rawxml`.
-- Float values, remote nodes, `/REPEAT`, `/EVERY`, output redirection, console code-page encoding.
+- Exact float output, remote nodes, `/REPEAT`, `/EVERY`, output redirection, console code-page encoding.
 - `/NODE:@file` node lists.
 
 ## Run the checks

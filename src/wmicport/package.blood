@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     entry: "wmicport.main"
     ffi: Ffi {
-        symbols: ["CoInitializeEx", "CoInitializeSecurity", "CoCreateInstance", "CoSetProxyBlanket", "CoUninitialize", "SysAllocString", "SysFreeString", "SafeArrayGetLBound", "SafeArrayGetUBound", "SafeArrayGetElement", "SafeArrayDestroy", "VariantClear", "GetCurrentProcessId", "ExitProcess", "@indirect"]
+        symbols: ["CoInitializeEx", "CoInitializeSecurity", "CoCreateInstance", "CoSetProxyBlanket", "CoUninitialize", "SysAllocString", "SysFreeString", "SafeArrayGetLBound", "SafeArrayGetUBound", "SafeArrayGetElement", "SafeArrayCreateVector", "SafeArrayPutElement", "SafeArrayDestroy", "VariantClear", "GetCurrentProcessId", "ExitProcess", "GetStdHandle", "ReadFile", "GetSystemDirectoryW", "_wspawnl", "@indirect"]
         windows: Link { libs: ["ole32", "oleaut32"] }
     }
 }

@@ -30,6 +30,9 @@ pub struct Row { props: Vec<WProp> }
 
 /// What the port's command layer asks of a backend. A layer answers it: COM on Windows, a fake in tests.
 pub service wmicport.Wmi {
+    fn confirm(prompt: str) -> bool;
+    fn validate(ns: str, class: str, method: str, args: Vec<Arg>) -> bool fails { WmiError };
+    fn object(ns: str, path: str) -> Row fails { WmiError };
     fn query(ns: str, wql: str) -> Vec<Row> fails { WmiError };
     fn call(ns: str, path: str, method: str) -> Row fails { WmiError };
     /// Whether `class` has `method`, and whether it is static.
@@ -37,8 +40,8 @@ pub service wmicport.Wmi {
     /// Runs `method` on `path` (an instance path or a class name) with typed input; returns the MOF text of the out parameters.
     fn invoke(ns: str, class: str, path: str, method: str, args: Vec<Arg>) -> str fails { WmiError };
     /// Creates an instance of `class` (create) or updates the instance at `path` with the property values.
-    fn put_instance(ns: str, class: str, path: str, create: bool, args: Vec<Arg>) -> bool fails { WmiError };
-    fn delete_instance(ns: str, path: str) -> bool fails { WmiError };
+    fn put_instance(ns: str, class: str, path: str, create: bool, schema: bool, args: Vec<Arg>) -> bool fails { WmiError };
+    fn delete_instance(ns: str, path: str, schema: bool) -> bool fails { WmiError };
     /// The text WMI gives for an HRESULT.
     fn status_text(code: i32) -> str;
 }
@@ -99,6 +102,20 @@ pub fn render_rows(rows: Vec<Row>) -> str {
 
 /// Fixed answers for tests. The class `Nope` fails with WBEM_E_INVALID_CLASS.
 pub layer wmicport.Wmi.Fake: wmicport.Wmi {
+    fn validate(ns: str, class: str, method: str, args: Vec<Arg>) -> bool fails { WmiError } {
+        let _ = ns
+        let _ = class
+        let _ = method
+        let _ = args
+        true
+    }
+    fn confirm(prompt: str) -> bool { let _ = prompt; false }
+    fn object(ns: str, path: str) -> Row fails { WmiError } {
+        let _ = ns
+        let props: Vec<WProp> = Vec.new()
+        props.push(WProp { name: "__PATH", cim: 8, value: Value.Text { v: path.clone() } })
+        Row { props }
+    }
     fn query(ns: str, wql: str) -> Vec<Row> fails { WmiError } {
         let _ = ns
         if wql.contains("Nope") {
@@ -141,17 +158,19 @@ pub layer wmicport.Wmi.Fake: wmicport.Wmi {
         let _ = args
         "instance of __PARAMETERS\n{\n\tReturnValue = 0;\n};\n"
     }
-    fn put_instance(ns: str, class: str, path: str, create: bool, args: Vec<Arg>) -> bool fails { WmiError } {
+    fn put_instance(ns: str, class: str, path: str, create: bool, schema: bool, args: Vec<Arg>) -> bool fails { WmiError } {
         let _ = ns
         let _ = class
         let _ = path
+        if class == "Fake" { assert schema && !create && path == class }
         let _ = create
         let _ = args
         true
     }
-    fn delete_instance(ns: str, path: str) -> bool fails { WmiError } {
+    fn delete_instance(ns: str, path: str, schema: bool) -> bool fails { WmiError } {
         let _ = ns
         let _ = path
+        if path == "Fake" { assert schema }
         true
     }
     fn status_text(code: i32) -> str {

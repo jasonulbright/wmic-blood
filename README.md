@@ -35,10 +35,16 @@ pwsh tools/blood.ps1 build -o C:\projects\wmic-blood\out\wmicport.exe
 ## Layout
 
 ```
-docs/    reports 01-12 (research, spikes, port results)
+docs/    reports 01-16 (research, spikes, port results)
 src/     the Blood package "wmicport"
 spike/   the first COM spikes (07, 08), kept for history
 tools/   build, test, fetch and compare scripts
 ```
 
-The unit tests are `src/wmicport/parser_tests.blood`. The reference-backed cases are run by the `help`, `session` and `render` modes of the executable. The live check is `tools/compare-live.ps1`.
+The Blood tests live under `src/wmicport/`. The reference-backed cases are run by the `help`, `session` and `render` modes of the executable. The live check is `tools/compare-live.ps1`.
+
+## Parity audit
+
+Run `pwsh tools/test-all.ps1 -Audit` with Cargo and the Windows Python 3 launcher. The [audit report](docs/16-live-parity.md) describes the comparisons and known gaps. Live tests create and remove a temporary user variable and a loopback ping process. The audit also checks interactive decisions against a second temporary user variable. It does not flush DNS or change a live class.
+
+Use `/interactive:on` before a target to request confirmation. Class-level set and delete apply to the WMI schema. Use only a disposable class for write tests.

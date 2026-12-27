@@ -1,0 +1,79 @@
+namespace wmicport
+
+fn assoc_query(path: str, c: Command, schema: bool) -> str {
+    let q = "ASSOCIATORS OF {"
+    q.push(path)
+    q.push("}")
+    let sep = " WHERE "
+    for key in ["AssocClass", "ResultClass", "ResultRole"] {
+        let value = ""
+        for m in c.modifiers.clone() {
+            if m.name == key.lower() {
+                match m.value.clone() { .Value { v } => { value = to_text(v.clone()) }, _ => {} }
+            }
+        }
+        if value != "" { q.push(sep); q.push("${key}=${value}"); sep = " " }
+    }
+    if schema { q.push(sep); q.push("SchemaOnly") }
+    q
+}
+
+fn assoc_line(r: Rec) -> str {
+    let cols: Vec<Col> = Vec.new()
+    for p in r.props.clone() { cols.push(Col { name: p.name.clone(), src: p.name.clone() }) }
+    let text = ""
+    let first = true
+    for col in sort_columns(cols) {
+        if !first { text.push("  ") }
+        first = false
+        text.push(to_text(format_value(lookup(r.clone(), col.src.clone()) ?? Cim.Null, false)))
+    }
+    text
+}
+
+fn path_row(text: str) -> Rec {
+    let props: Vec<Prop> = Vec.new()
+    props.push(Prop { name: wide("__PATH"), value: Cim.Str { s: wide(text) }, system: true })
+    Rec { has_server: false, server: Vec.new(), props }
+}
+
+fn source_paths(ns: str, plan: Plan) -> Vec<str> needs { wmicport.Wmi } fails { WmiError } {
+    if !plan.class_mode && !plan.has_path { return select_paths(ns, plan.clone())? }
+    let r = Wmi.object(ns, if plan.class_mode { plan.class.clone() } else { plan.path.clone() })?
+    let paths: Vec<str> = Vec.new()
+    match prop_text(r, "__PATH") {
+        .Some(p) => { paths.push(p.clone()) },
+        .None => { fail WmiError.Hr { step: "GetObject", code: hr_not_found() } },
+    }
+    paths
+}
+
+fn assoc_failure(c: Command, e: WmiError, computer: str) -> Live needs { wmicport.Wmi } {
+    match e.clone() {
+        .Hr { step, code } => {
+            let op = if step == "GetObject" { "class" } else { "query" }
+            let o = render_error(req_from_command(c), MgmtError { code: code.to_u32(), operation: wide(op), message: wide(status_msg(code.to_u32())) }, wide(computer))
+            return Live { status: code.to_u32(), out: o.stdout.clone(), err: o.stderr.clone() }
+        },
+        _ => { return werr(e.clone(), Verb.Assoc, "", "", "", "") },
+    }
+}
+
+fn run_assoc(c: Command, ns: str, original: Plan, computer: str) -> Live needs { wmicport.Wmi } {
+    let plan = original.clone()
+    if plan.has_path { plan.class = plan.path.clone(); plan.has_path = false }
+    let paths = try { source_paths(ns, plan.clone())? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
+    if paths.len() == 0 { return Live { status: 0, out: "\r\r\n\r\r\n", err: "No Instance(s) Available.\r\r\n" } }
+    let rows: Vec<Rec> = Vec.new()
+    let err = ""
+    for path in paths {
+        rows.push(path_row(path.clone()))
+        let q = assoc_query(path.clone(), c.clone(), plan.class_mode)
+        let found = try { Wmi.query(ns, q)? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
+        if found.len() == 0 { err.push("${path} - No Associator(s) Available.\r\r\n") }
+        for r in to_recs(found) { rows.push(path_row(assoc_line(r.clone()))) }
+    }
+    let cols: Vec<Col> = Vec.new()
+    cols.push(Col { name: wide("__PATH"), src: wide("__PATH") })
+    Live { status: 0, out: to_text(table_text(rows, cols)), err }
+}
