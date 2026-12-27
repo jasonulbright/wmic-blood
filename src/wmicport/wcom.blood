@@ -1,0 +1,257 @@
+namespace wmicport
+
+@derive(Copy)
+@repr(C)
+pub struct Guid { d1: u32, d2: u16, d3: u16, d4: [u8; 8] }
+
+@derive(Copy)
+@repr(C)
+pub struct Variant { vt: u16, r1: u16, r2: u16, r3: u16, data: u64, extra: u64 }
+
+@target(os: "windows")
+pub extern service wmicport.Com {
+    fn co_initialize_ex(reserved: u64, model: u32) -> i32 = "CoInitializeEx";
+    fn co_initialize_security(sd: u64, n: i32, svcs: u64, r1: u64, authn: u32, imp: u32, list: u64, caps: u32, r3: u64) -> i32 = "CoInitializeSecurity";
+    fn co_create_instance(clsid: Guid, outer: u64, ctx: u32, iid: Guid, mut out: u64) -> i32 = "CoCreateInstance";
+    fn co_set_proxy_blanket(p: u64, authn: u32, authz: u32, name: u64, level: u32, imp: u32, auth: u64, caps: u32) -> i32 = "CoSetProxyBlanket";
+    fn co_uninitialize() = "CoUninitialize";
+    fn sys_alloc_string(@ptr s: [u16]) -> u64 = "SysAllocString";
+    fn sys_free_string(b: u64) = "SysFreeString";
+    fn sa_lbound(psa: u64, dim: u32, mut out: i32) -> i32 = "SafeArrayGetLBound";
+    fn sa_ubound(psa: u64, dim: u32, mut out: i32) -> i32 = "SafeArrayGetUBound";
+    fn sa_get_element(psa: u64, @ptr idx: [i32], mut out: u64) -> i32 = "SafeArrayGetElement";
+    fn sa_destroy(psa: u64) -> i32 = "SafeArrayDestroy";
+    fn variant_clear(mut v: Variant) -> i32 = "VariantClear";
+    fn current_pid() -> u32 = "GetCurrentProcessId";
+    fn exit_process(code: u32) = "ExitProcess";
+}
+
+/// Vtable calls. The slot numbers come from `offsetof` on the Windows SDK vtable structs.
+pub extern service wmicport.Vt {
+    @indirect fn release(fp: u64, this: u64) -> u32;
+    @indirect fn connect_server(fp: u64, this: u64, ns: u64, user: u64, pw: u64, locale: u64, flags: i32, authority: u64, ctx: u64, mut svc: u64) -> i32;
+    @indirect fn exec_query(fp: u64, this: u64, lang: u64, query: u64, flags: i32, ctx: u64, mut rows: u64) -> i32;
+    @indirect fn exec_method(fp: u64, this: u64, path: u64, method: u64, flags: i32, ctx: u64, inp: u64, mut outp: u64, callres: u64) -> i32;
+    @indirect fn next(fp: u64, this: u64, timeout: i32, count: u32, mut obj: u64, mut got: u32) -> i32;
+    @indirect fn get(fp: u64, this: u64, @ptr name: [u16], flags: i32, mut val: Variant, mut cim: u32, flavor: u64) -> i32;
+    @indirect fn get_names(fp: u64, this: u64, qual: u64, flags: i32, qval: u64, mut names: u64) -> i32;
+}
+
+/// One owned COM interface pointer. `linear` makes the checker refuse a path that drops it
+/// without a call to `release`.
+pub linear struct Iface { priv raw: u64 }
+
+pub fn Iface.wrap(raw: u64) -> Iface { Iface { raw } }
+
+pub fn Iface.raw(i: Iface) -> u64 { i.raw }
+
+pub fn Iface.release(move i: Iface) needs { wmicport.Vt, std.Unsafe } {
+    let Iface { raw } = move i
+    if raw != 0 {
+        let _ = Vt.release(slot(raw, 2), raw)
+    }
+}
+
+fn slot(obj: u64, n: u64) -> u64 needs { std.Unsafe } {
+    let vtbl: u64 = std.ffi.Ptr.from_raw<u64>(obj).read()
+    std.ffi.Ptr.from_raw<u64>(vtbl).read_at(n)
+}
+
+fn chk(step: str, hr: i32) fails { WmiError } {
+    if hr < 0 { fail WmiError.Hr { step: step.clone(), code: hr } }
+}
+
+fn wwide(s: str) -> Vec<u16> {
+    let w = std.utf16.utf8_to_utf16(s)
+    w.push(0)
+    w
+}
+
+fn bstr_new(s: str) -> u64 needs { wmicport.Com } {
+    let w = wwide(s)
+    Com.sys_alloc_string(w)
+}
+
+/// Reads a BSTR: the byte length sits in the four bytes before the pointer.
+fn bstr_text(p: u64) -> str needs { std.Unsafe } {
+    if p == 0 { return "" }
+    let nbytes: u32 = std.ffi.Ptr.from_raw<u32>(p - 4).read()
+    let n = nbytes.to_u64() / 2
+    let units: Vec<u16> = Vec.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        units.push(std.ffi.Ptr.from_raw<u16>(p).read_at(i))
+        i += 1
+    }
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+/// Reads a one-dimensional SAFEARRAY. `vt` is the element VARIANT type: 8 (BSTR) or 3 (I4).
+fn array_values(psa: u64, vt: u16, cim: u32) -> Vec<Value> needs { wmicport.Com, std.Unsafe } fails { WmiError } {
+    let out: Vec<Value> = Vec.new()
+    let lo: i32 = 0
+    let hi: i32 = -1
+    chk("SafeArrayGetLBound", Com.sa_lbound(psa, 1, mut lo))?
+    chk("SafeArrayGetUBound", Com.sa_ubound(psa, 1, mut hi))?
+    let k = lo
+    while k <= hi {
+        let idx: Vec<i32> = Vec.new()
+        idx.push(k)
+        let el: u64 = 0
+        chk("SafeArrayGetElement", Com.sa_get_element(psa, idx, mut el))?
+        if vt == 8 {
+            let s = bstr_text(el)
+            Com.sys_free_string(el)
+            out.push(Value.Text { v: s })
+        } else if vt == 3 {
+            let n32 = el.to_u32()
+            if cim == 19 { out.push(Value.Int { v: n32.to_u64().to_i64() }) } else { out.push(Value.Int { v: n32.to_i32().to_i64() }) }
+        } else {
+            out.push(Value.Text { v: "<array vt=${vt}>" })
+        }
+        k += 1
+    }
+    out
+}
+
+/// Converts a VARIANT to a Value. The CIM type tells `uint32` and `uint64` apart from the signed kinds.
+fn variant_value(v: Variant, cim: u32) -> Value needs { wmicport.Com, std.Unsafe } fails { WmiError } {
+    let vt = v.vt
+    if vt == 0 || vt == 1 { return Value.Null }
+    if (vt & 0x2000) != 0 {
+        if v.data == 0 { return Value.Null }
+        return Value.List { v: array_values(v.data, vt & 0x0FFF, cim & 0x0FFF)? }
+    }
+    if vt == 8 {
+        let s = bstr_text(v.data)
+        if cim == 21 { return Value.Uint64 { v: std.num.parse_u64(s) ?? 0 } }
+        if cim == 20 { return Value.Int { v: std.num.parse_i64(s) ?? 0 } }
+        return Value.Text { v: s }
+    }
+    if vt == 11 { return Value.Bool { v: v.data.to_u16() != 0 } }
+    if vt == 3 {
+        let n32 = v.data.to_u32()
+        if cim == 19 { return Value.Int { v: n32.to_u64().to_i64() } }
+        return Value.Int { v: n32.to_i32().to_i64() }
+    }
+    if vt == 2 { return Value.Int { v: v.data.to_u16().to_i16().to_i64() } }
+    if vt == 17 { return Value.Int { v: v.data.to_u8().to_u64().to_i64() } }
+    if vt == 4 { return Value.Real { v: std.f32.from_bits(v.data.to_u32()).to_f64() } }
+    if vt == 5 { return Value.Real { v: std.f64.from_bits(v.data) } }
+    Value.Text { v: "<vt=${vt}>" }
+}
+
+fn read_row(obj: u64) -> Row needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+    let arr: u64 = 0
+    // WBEM_FLAG_NONSYSTEM_ONLY = 0x40
+    chk("GetNames", Vt.get_names(slot(obj, 7), obj, 0, 0x40, 0, mut arr))?
+    let names = array_values(arr, 8, 8)?
+    let _ = Com.sa_destroy(arr)
+    let props: Vec<WProp> = Vec.new()
+    for nm in names {
+        let name = match nm { .Text(s) => s.clone(), _ => "" }
+        let v = Variant { vt: 0, r1: 0, r2: 0, r3: 0, data: 0, extra: 0 }
+        let cim: u32 = 0
+        let w = wwide(name)
+        chk("Get", Vt.get(slot(obj, 4), obj, w, 0, mut v, mut cim, 0))?
+        let value = variant_value(v, cim)?
+        let _ = Com.variant_clear(mut v)
+        props.push(WProp { name, cim, value })
+    }
+    Row { props }
+}
+
+fn connect(ns: str) -> Iface needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+    let clsid = Guid { d1: 0x4590F811, d2: 0x1D3A, d3: 0x11D0, d4: [0x89, 0x1F, 0x00, 0xAA, 0x00, 0x4B, 0x2E, 0x24] }
+    let iid = Guid { d1: 0xDC12A687, d2: 0x737F, d3: 0x11CF, d4: [0x88, 0x4D, 0x00, 0xAA, 0x00, 0x4B, 0x2E, 0x24] }
+    // S_FALSE (1) means already initialised; RPC_E_CHANGED_MODE is tolerated by ignoring the result.
+    let _ = Com.co_initialize_ex(0, 0)
+    // RPC_E_TOO_LATE (0x80010119) just means security is already set for this process.
+    let sec = Com.co_initialize_security(0, -1, 0, 0, 0, 3, 0, 0, 0)
+    if sec < 0 && sec != -2147417831 { fail WmiError.Hr { step: "CoInitializeSecurity", code: sec } }
+    let loc: u64 = 0
+    chk("CoCreateInstance", Com.co_create_instance(clsid, 0, 1, iid, mut loc))?
+    let locator = Iface.wrap(loc)
+    let nsb = bstr_new(ns)
+    let svc: u64 = 0
+    let hr = Vt.connect_server(slot(loc, 3), loc, nsb, 0, 0, 0, 0, 0, 0, mut svc)
+    Com.sys_free_string(nsb)
+    Iface.release(move locator)
+    chk("ConnectServer", hr)?
+    let service = Iface.wrap(svc)
+    let hr2 = Com.co_set_proxy_blanket(svc, 10, 0, 0, 3, 3, 0, 0)
+    if hr2 < 0 {
+        Iface.release(move service)
+        fail WmiError.Hr { step: "CoSetProxyBlanket", code: hr2 }
+    }
+    service
+}
+
+/// The Windows backend: WMI over COM.
+pub layer wmicport.Wmi.Com: wmicport.Wmi needs { wmicport.Com, wmicport.Vt, std.Unsafe } {
+    fn query(ns: str, wql: str) -> Vec<Row> fails { WmiError } {
+        let service = connect(ns)?
+        let svc = Iface.raw(service)
+        let lang = bstr_new("WQL")
+        let q = bstr_new(wql)
+        let rows: u64 = 0
+        // WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY = 0x30
+        let hr = Vt.exec_query(slot(svc, 20), svc, lang, q, 0x30, 0, mut rows)
+        Com.sys_free_string(lang)
+        Com.sys_free_string(q)
+        if hr < 0 {
+            Iface.release(move service)
+            fail WmiError.Hr { step: "ExecQuery", code: hr }
+        }
+        let enumerator = Iface.wrap(rows)
+        let out: Vec<Row> = Vec.new()
+        loop (n: u64 = 0) {
+            let obj: u64 = 0
+            let got: u32 = 0
+            let hrn = Vt.next(slot(rows, 4), rows, -1, 1, mut obj, mut got)
+            if hrn < 0 {
+                Iface.release(move enumerator)
+                Iface.release(move service)
+                fail WmiError.Hr { step: "Next", code: hrn }
+            }
+            if got == 0 { break }
+            let item = Iface.wrap(obj)
+            let row = try { read_row(obj)? } catch { e => {
+                Iface.release(move item)
+                Iface.release(move enumerator)
+                Iface.release(move service)
+                fail e
+            } }
+            Iface.release(move item)
+            out.push(row)
+            continue(n + 1)
+        }
+        Iface.release(move enumerator)
+        Iface.release(move service)
+        out
+    }
+
+    fn call(ns: str, path: str, method: str) -> Row fails { WmiError } {
+        let service = connect(ns)?
+        let svc = Iface.raw(service)
+        let p = bstr_new(path)
+        let m = bstr_new(method)
+        let outp: u64 = 0
+        let hr = Vt.exec_method(slot(svc, 24), svc, p, m, 0, 0, 0, mut outp, 0)
+        Com.sys_free_string(p)
+        Com.sys_free_string(m)
+        if hr < 0 {
+            Iface.release(move service)
+            fail WmiError.Hr { step: "ExecMethod", code: hr }
+        }
+        let outobj = Iface.wrap(outp)
+        let row = try { read_row(outp)? } catch { e => {
+            Iface.release(move outobj)
+            Iface.release(move service)
+            fail e
+        } }
+        Iface.release(move outobj)
+        Iface.release(move service)
+        row
+    }
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "wmispike"
+    version: "0.1.0"
+    entry: "wmispike.main"
+    ffi: Ffi {
+        symbols: ["CoInitializeEx", "CoInitializeSecurity", "CoCreateInstance", "CoSetProxyBlanket", "CoUninitialize", "SysAllocString", "SysFreeString", "@indirect"]
+        windows: Link { libs: ["ole32", "oleaut32"] }
+    }
+}

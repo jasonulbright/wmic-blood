@@ -1,0 +1,48 @@
+namespace wmicport
+
+/// Windows text as UTF-16 code units, so unpaired surrogates survive (as in the Rust `WideText`).
+pub struct ParseError { code: u32, message: str, token: Option<Vec<u16>> }
+
+pub enum Verb { Get, List, Assoc, Call, Create, Delete, Set, Help, Context, Exit, Interactive }
+
+pub enum Target { Alias { name: Vec<u16> }, Path { name: Vec<u16> }, Class { name: Vec<u16> } }
+
+pub enum Scope { Global, VerbScope }
+
+pub enum SwitchValue { Missing, Reset, Value { v: Vec<u16> } }
+
+pub struct Modifier {
+    prefix: u16,
+    has_raw: bool,
+    raw_value: Vec<u16>,
+    name: str,
+    value: SwitchValue,
+    scope: Scope,
+}
+
+pub struct Span { start: u64, end: u64 }
+
+pub struct Command {
+    raw: Vec<u16>,
+    has_target: bool,
+    target: Target,
+    selector: Option<Vec<u16>>,
+    verb: Verb,
+    verb_explicit: bool,
+    help: bool,
+    properties: Vec<Vec<u16>>,
+    view: Option<Vec<u16>>,
+    method: Option<Vec<u16>>,
+    arguments: Vec<Vec<u16>>,
+    raw_arguments: Vec<Vec<u16>>,
+    positionals: Vec<Vec<u16>>,
+    modifiers: Vec<Modifier>,
+}
+
+pub fn perr(code: u32, message: str) -> ParseError {
+    ParseError { code: code, message: message.clone(), token: .None }
+}
+
+pub fn perr_tok(code: u32, message: str, token: Vec<u16>) -> ParseError {
+    ParseError { code: code, message: message.clone(), token: .Some(token.clone()) }
+}

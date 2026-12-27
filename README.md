@@ -1,0 +1,44 @@
+# wmic-blood
+
+A research port of the Windows WMIC command-line tool to the [Blood](https://blood-lang.org) programming language. The reference is [adamgell/wmic](https://github.com/adamgell/wmic) (`wmic-compat`, Rust). The reference output comes from Microsoft WMIC 10.0.26100.1.
+
+**Verdict of the research:** do not replace the shipping wmic with a Blood build. Blood is pre-alpha (v0.0.23), Windows support is experimental, and there is no x86 Windows target. The pure-logic part of wmic ports without a blocker, and this repository is the proof. See [docs/06-alternatives-and-recommendation.md](docs/06-alternatives-and-recommendation.md).
+
+This repository is private. The reference project has no license file, and its alias and help assets derive from Microsoft metadata. This repository does not copy them. `tools/fetch-reference.ps1` clones them into `.ref/`, which git ignores.
+
+## Where to look
+
+| What | Where |
+|---|---|
+| Progress and numbers | [STATUS.md](STATUS.md) |
+| All reports, in order | [docs/README.md](docs/README.md) |
+| The Blood port | [src/wmicport/](src/wmicport/) |
+| Earlier COM spikes | [spike/](spike/) |
+| Scripts | [tools/](tools/) |
+
+## Run it
+
+1. Install the Blood toolchain (v0.0.23) to `C:\tools\blood`, or set `BLOOD_HOME` to the folder that holds `blood.exe`.
+2. Install Visual Studio C++ build tools (the linker). `tools/blood.ps1` loads `vcvars64.bat`.
+3. Fetch the reference: `pwsh tools/fetch-reference.ps1`
+4. Build and test everything: `pwsh tools/test-all.ps1`
+
+Single commands:
+
+```powershell
+pwsh tools/blood.ps1 check
+pwsh tools/blood.ps1 test
+pwsh tools/blood.ps1 build -o C:\projects\wmic-blood\out\wmicport.exe
+.\out\wmicport.exe live .ref\wmic\assets "os get Caption,Version" $env:COMPUTERNAME
+```
+
+## Layout
+
+```
+docs/    reports 01-12 (research, spikes, port results)
+src/     the Blood package "wmicport"
+spike/   the first COM spikes (07, 08), kept for history
+tools/   build, test, fetch and compare scripts
+```
+
+The unit tests are `src/wmicport/parser_tests.blood`. The reference-backed cases are run by the `help`, `session` and `render` modes of the executable. The live check is `tools/compare-live.ps1`.

@@ -1,0 +1,57 @@
+namespace wmicport
+
+fn global_names() -> Vec<str> {
+    ["namespace", "role", "node", "implevel", "authlevel", "locale", "privileges", "trace", "record",
+     "interactive", "failfast", "user", "password", "output", "append", "aggregate", "authority", "?"]
+}
+
+fn verb_names(verb: Verb) -> Vec<str> {
+    match verb {
+        .Get => ["value", "all", "translate", "every", "repeat", "format", "?"],
+        .List => ["translate", "every", "repeat", "format", "?"],
+        .Assoc => ["resultclass", "resultrole", "assocclass", "format", "translate", "?"],
+        .Delete => ["interactive", "nointeractive", "?"],
+        _ => ["?"],
+    }
+}
+
+fn is_assoc(verb: Verb) -> bool { verb is .Assoc }
+fn is_get(verb: Verb) -> bool { verb is .Get }
+
+pub fn modifier(units: Vec<u16>, scope: Scope, verb: Verb) -> Modifier fails { ParseError } {
+    let colon = find_u16(units.clone(), 58)
+    let name_end = if colon >= 0 { colon.to_u64() } else { units.len() }
+    let name = trim_ascii(units.slice(1, name_end))
+    let allowed = match scope { .Global => global_names(), .VerbScope => verb_names(verb) }
+    let canonical = ""
+    let found = false
+    for w in allowed {
+        if !found && eq_cli(name.clone(), w) { canonical = w.clone(); found = true }
+    }
+    if !found {
+        let code: u32 = 0xAC5C
+        let msg = "Unexpected switch at this level."
+        if scope is .Global {
+            code = 0xAC5D
+            msg = "Invalid Global Switch."
+        } else if is_assoc(verb) {
+            code = 0xB088
+            msg = "Invalid Assoc Switch."
+        } else if is_get(verb) {
+            code = 0xACB4
+            msg = "Invalid GET switch."
+        }
+        fail perr_tok(code, msg, name)
+    }
+    let value = SwitchValue.Missing
+    let has_raw = false
+    let raw: Vec<u16> = Vec.new()
+    if colon >= 0 {
+        let c = colon.to_u64()
+        raw = trim_ascii(units.slice(c + 1, units.len()))
+        has_raw = true
+        let v = unquote(raw.clone())
+        value = if v.len() == 0 { SwitchValue.Reset } else { SwitchValue.Value { v: v } }
+    }
+    Modifier { prefix: units[0], has_raw: has_raw, raw_value: raw, name: canonical, value: value, scope: scope.clone() }
+}

@@ -1,0 +1,95 @@
+namespace wmispike
+
+@derive(Copy)
+@repr(C)
+pub struct Guid { d1: u32, d2: u16, d3: u16, d4: [u8; 8] }
+
+@derive(Copy)
+@repr(C)
+pub struct Variant { vt: u16, r1: u16, r2: u16, r3: u16, data: u64, extra: u64 }
+
+pub enum WmiError { Hr { step: str, code: i32 } }
+
+@target(os: "windows")
+extern service Com {
+    fn co_initialize_ex(reserved: u64, model: u32) -> i32 = "CoInitializeEx";
+    fn co_initialize_security(sd: u64, n: i32, svcs: u64, r1: u64, authn: u32, imp: u32, list: u64, caps: u32, r3: u64) -> i32 = "CoInitializeSecurity";
+    fn co_create_instance(clsid: Guid, outer: u64, ctx: u32, iid: Guid, mut out: u64) -> i32 = "CoCreateInstance";
+    fn co_set_proxy_blanket(p: u64, authn: u32, authz: u32, name: u64, level: u32, imp: u32, auth: u64, caps: u32) -> i32 = "CoSetProxyBlanket";
+    fn co_uninitialize() = "CoUninitialize";
+    fn sys_alloc_string(@ptr s: [u16]) -> u64 = "SysAllocString";
+    fn sys_free_string(b: u64) = "SysFreeString";
+}
+
+extern service Vt {
+    @indirect fn release(fp: u64, this: u64) -> u32;
+    @indirect fn connect_server(fp: u64, this: u64, ns: u64, user: u64, pw: u64, locale: u64, flags: i32, authority: u64, ctx: u64, mut svc: u64) -> i32;
+    @indirect fn exec_query(fp: u64, this: u64, lang: u64, query: u64, flags: i32, ctx: u64, mut rows: u64) -> i32;
+    @indirect fn next(fp: u64, this: u64, timeout: i32, count: u32, mut obj: u64, mut got: u32) -> i32;
+    @indirect fn get(fp: u64, this: u64, @ptr name: [u16], flags: i32, mut val: Variant, type_out: u64, flavor_out: u64) -> i32;
+}
+
+fn slot(obj: u64, n: u64) -> u64 needs { std.Unsafe } {
+    let vtbl: u64 = std.ffi.Ptr.from_raw<u64>(obj).read()
+    std.ffi.Ptr.from_raw<u64>(vtbl).read_at(n)
+}
+
+fn wide(s: str) -> Vec<u16> {
+    let w = std.utf16.utf8_to_utf16(s)
+    w.push(0)
+    w
+}
+
+fn chk(step: str, hr: i32) fails { WmiError } {
+    if hr < 0 { fail WmiError.Hr { step: step.clone(), code: hr } }
+}
+
+fn bstr(s: str) -> u64 needs { Com } {
+    let w = wide(s)
+    Com.sys_alloc_string(w)
+}
+
+fn caption() -> str needs { Com, Vt, std.Unsafe } fails { WmiError } {
+    let clsid = Guid { d1: 0x4590F811, d2: 0x1D3A, d3: 0x11D0, d4: [0x89, 0x1F, 0x00, 0xAA, 0x00, 0x4B, 0x2E, 0x24] }
+    let iid = Guid { d1: 0xDC12A687, d2: 0x737F, d3: 0x11CF, d4: [0x88, 0x4D, 0x00, 0xAA, 0x00, 0x4B, 0x2E, 0x24] }
+    chk("CoInitializeEx", Com.co_initialize_ex(0, 0))?
+    // RPC_C_AUTHN_LEVEL_DEFAULT=0, IMPERSONATE=3, EOAC_NONE=0; RPC_E_TOO_LATE is not expected here.
+    chk("CoInitializeSecurity", Com.co_initialize_security(0, -1, 0, 0, 0, 3, 0, 0, 0))?
+    let loc: u64 = 0
+    chk("CoCreateInstance", Com.co_create_instance(clsid, 0, 1, iid, mut loc))?
+    let ns = bstr("ROOT\\CIMV2")
+    let svc: u64 = 0
+    chk("ConnectServer", Vt.connect_server(slot(loc, 3), loc, ns, 0, 0, 0, 0, 0, 0, mut svc))?
+    chk("CoSetProxyBlanket", Com.co_set_proxy_blanket(svc, 10, 0, 0, 3, 3, 0, 0))?
+    let lang = bstr("WQL")
+    let q = bstr("SELECT Caption FROM Win32_OperatingSystem")
+    let rows: u64 = 0
+    // WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY = 0x30
+    chk("ExecQuery", Vt.exec_query(slot(svc, 20), svc, lang, q, 0x30, 0, mut rows))?
+    let obj: u64 = 0
+    let got: u32 = 0
+    // WBEM_INFINITE = -1
+    chk("Next", Vt.next(slot(rows, 4), rows, -1, 1, mut obj, mut got))?
+    let v = Variant { vt: 0, r1: 0, r2: 0, r3: 0, data: 0, extra: 0 }
+    let name = wide("Caption")
+    chk("Get", Vt.get(slot(obj, 4), obj, name, 0, mut v, 0, 0))?
+    // VT_BSTR = 8: data is a BSTR; byte length is the u32 just before the pointer.
+    let nbytes: u32 = std.ffi.Ptr.from_raw<u32>(v.data - 4).read()
+    let n = nbytes.to_u64() / 2
+    let units: Vec<u16> = Vec.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        units.push(std.ffi.Ptr.from_raw<u16>(v.data).read_at(i))
+        i += 1
+    }
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { std.Unsafe } {
+        provide { Com, Vt } {
+            let out = caption() catch { WmiError.Hr { step, code } => "ERR ${step} ${code}" }
+            std.sys.Stdio.write_out("${out}\n")?
+        }
+    }
+}

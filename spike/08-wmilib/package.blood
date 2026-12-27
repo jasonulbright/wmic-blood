@@ -1,0 +1,9 @@
+Package {
+    name: "wmilib"
+    version: "0.1.0"
+    entry: "wmilib.main"
+    ffi: Ffi {
+        symbols: ["CoInitializeEx", "CoInitializeSecurity", "CoCreateInstance", "CoSetProxyBlanket", "CoUninitialize", "SysAllocString", "SysFreeString", "SafeArrayGetLBound", "SafeArrayGetUBound", "SafeArrayGetElement", "SafeArrayDestroy", "VariantClear", "GetCurrentProcessId", "ExitProcess", "@indirect"]
+        windows: Link { libs: ["ole32", "oleaut32"] }
+    }
+}

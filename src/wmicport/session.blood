@@ -1,0 +1,147 @@
+namespace wmicport
+
+// Port of the provider-free path of wmic-compat src/session/execute.rs: parse, settings, CONTEXT,
+// method-argument checks, help and error emission. A command that needs a WMI provider is reported
+// through `needs_provider`; this port has no provider here.
+
+pub struct Outcome { status: u32, out: str, err: str, needs_provider: bool }
+
+fn emit_err(text: str, status: u32) -> Outcome { Outcome { status: status, out: "", err: text.clone(), needs_provider: false } }
+
+/// Error text as `diagnostic::text` builds it: optional "token - ", the message, then CR CR LF.
+fn diag(message: str, has_token: bool, token: Vec<u16>) -> str {
+    let out = ""
+    if has_token { out.push("${to_text(token.clone())} - ") }
+    out.push("${message}\r\r\n")
+    out
+}
+
+/// A parse error shows its token only for the invalid-alias-verb code.
+fn emit_parse_error(e: ParseError) -> Outcome {
+    let tok: Vec<u16> = e.token.clone() ?? Vec.new()
+    let show = e.code == 0xABFD && e.token is .Some(_)
+    emit_err(diag(e.message.clone(), show, tok), e.code)
+}
+
+/// A resolve error shows its token whenever it has one.
+fn emit_resolve_error(e: ParseError) -> Outcome {
+    let tok: Vec<u16> = e.token.clone() ?? Vec.new()
+    emit_err(diag(e.message.clone(), e.token is .Some(_), tok), e.code)
+}
+
+fn flag(quals: Vec<AQual>, name: str) -> bool {
+    for q in quals {
+        if eq_ic_str(q.name.clone(), name) {
+            match q.first.clone() { .Some(v) => { if eq_ic_str(v.clone(), "true") { return true } }, .None => {} }
+        }
+    }
+    false
+}
+
+fn named_names(args: Vec<Vec<u16>>) -> Vec<Vec<u16>> {
+    let names: Vec<Vec<u16>> = Vec.new()
+    for a in args {
+        let n = named_argument(a.clone())
+        if n.found {
+            // insertion sort by UTF-16 order, as `names.sort()` does on `Vec<u16>`
+            let pos = names.len()
+            while pos > 0 && wide_lt(n.name.clone(), names[pos - 1]) { pos -= 1 }
+            try { names.insert(pos, n.name.clone())? } catch { _ => {} }
+        }
+    }
+    names
+}
+
+/// Port of `validate_named_arguments`: the first name, in UTF-16 order, that is not an input parameter.
+fn validate_named_arguments(args: Vec<Vec<u16>>, verb: AVerb) -> bool fails { ParseError } {
+    if args.len() == 0 || !named_argument(args[0].clone()).found { return true }
+    for name in named_names(args.clone()) {
+        let found = false
+        let is_input = false
+        for p in verb.params.clone() {
+            if !found && eq_cli_w(name.clone(), wide(p.para_id.clone())) {
+                found = true
+                is_input = flag(p.quals.clone(), "in") || !flag(p.quals.clone(), "out")
+            }
+        }
+        if !found || !is_input {
+            let code: u32 = if found { 0xADE5 } else { 0xB0AB }
+            let msg = if found { "Not a input parameter." } else { "Not a parameter of the verb or method." }
+            if contains_password(name.clone()) { fail perr(code, msg) }
+            fail perr_tok(code, msg, name.clone())
+        }
+    }
+    true
+}
+
+fn validate_method_arguments(store: AliasStore, c: Command) -> bool fails { ParseError } {
+    if !(c.verb is .Call) || !c.has_target { return true }
+    let alias: Vec<u16> = match c.target.clone() { .Alias { name: n } => n.clone(), _ => { return true } }
+    let meth: Vec<u16> = match c.method.clone() { .Some(m) => m.clone(), .None => { return true } }
+    let at = alias_find(store.clone(), alias)
+    if at < 0 { return true }
+    let def = store.defs[at.to_u64()].clone()
+    for v in def.verbs.clone() {
+        if eq_cli(meth.clone(), v.name.clone()) {
+            let args = if c.raw_arguments.len() == 0 { c.arguments.clone() } else { c.raw_arguments.clone() }
+            validate_named_arguments(args, v.clone())?
+            return true
+        }
+    }
+    true
+}
+
+fn dedupe_nodes(s: Settings, local: Vec<u16>) -> Settings {
+    let out = s.clone()
+    let seen: Vec<Vec<u16>> = Vec.new()
+    let kept: Vec<Vec<u16>> = Vec.new()
+    for n in s.nodes.clone() {
+        let ident = if eq_cli(n.clone(), ".") || eq_cli(n.clone(), "localhost") { local.clone() } else { n.clone() }
+        let dup = false
+        for x in seen.clone() { if eq_cli_w(x.clone(), ident.clone()) { dup = true } }
+        if !dup {
+            seen.push(ident.clone())
+            kept.push(n.clone())
+        }
+    }
+    out.nodes = kept
+    out
+}
+
+/// Runs one command. `interactive` selects the entry mode. `base` holds the session settings.
+pub fn run_command(raw: Vec<u16>, interactive: bool, store: AliasStore, msgs: Messages, base: Settings, local: Vec<u16>) -> Outcome {
+    let none = Outcome { status: 0, out: "", err: "", needs_provider: false }
+    let parsed = try { parse_command(raw.clone(), interactive)? } catch { e => { return emit_parse_error(e.clone()) } }
+    let settings = try { settings_for_command(base.clone(), parsed.clone())? } catch { e => { return emit_parse_error(e.clone()) } }
+    settings = dedupe_nodes(settings, local.clone())
+    if parsed.verb is .Context && !parsed.help {
+        return Outcome { status: 0, out: context_text(settings.clone(), local.clone()), err: "", needs_provider: false }
+    }
+    let ok = try { validate_method_arguments(store.clone(), parsed.clone())? } catch { e => { return emit_resolve_error(e.clone()) } }
+    if parsed.help {
+        if parsed.has_target {
+            match parsed.target.clone() {
+                .Alias { name: name } => {
+                    if alias_find(store.clone(), name.clone()) < 0 {
+                        return emit_resolve_error(perr_tok(0xAC67, "Alias not found.", name.clone()))
+                    }
+                },
+                _ => {},
+            }
+        }
+        let text = try { render_help(parsed.clone(), store.clone(), msgs.clone())? } catch { e => { return emit_err("${to_text(wide(e.message.clone()))}\r\r\n", e.code) } }
+        return Outcome { status: 0, out: text, err: "", needs_provider: false }
+    }
+    if parsed.verb is .Exit || parsed.verb is .Interactive { return none }
+    if parsed.has_target {
+        match parsed.target.clone() {
+            .Alias { name: name } => {
+                if alias_find(store.clone(), name.clone()) < 0 {
+                    return emit_resolve_error(perr_tok(0xAC67, "Alias not found.", name.clone()))
+                }
+            },
+            _ => {},
+        }
+    }
+    Outcome { status: 0, out: "", err: "", needs_provider: true }
+}

@@ -1,0 +1,248 @@
+namespace wmicport
+
+fn verb_of(word: Vec<u16>) -> Option<Verb> {
+    if eq_cli(word.clone(), "get") { return .Some(Verb.Get) }
+    if eq_cli(word.clone(), "list") { return .Some(Verb.List) }
+    if eq_cli(word.clone(), "assoc") { return .Some(Verb.Assoc) }
+    if eq_cli(word.clone(), "call") { return .Some(Verb.Call) }
+    if eq_cli(word.clone(), "create") { return .Some(Verb.Create) }
+    if eq_cli(word.clone(), "delete") { return .Some(Verb.Delete) }
+    if eq_cli(word.clone(), "set") { return .Some(Verb.Set) }
+    .None
+}
+
+/// Skips the program name at the start of a process command line. Interactive input has none.
+fn command_start(raw: Vec<u16>, interactive: bool) -> u64 fails { ParseError } {
+    if find_u16(raw.clone(), 0) >= 0 { fail perr(0xABFD, "Invalid command.") }
+    if interactive { return 0 }
+    let at: u64 = 0
+    while at < raw.len() && is_space(raw[at]) { at += 1 }
+    if at < raw.len() && raw[at] == 34 {
+        at += 1
+        while at < raw.len() && raw[at] != 34 { at += 1 }
+        if at == raw.len() { fail perr(0xABFD, "Invalid command.") }
+        at += 1
+    } else {
+        while at < raw.len() && !is_space(raw[at]) { at += 1 }
+    }
+    at
+}
+
+fn empty_command(raw: Vec<u16>) -> Command {
+    Command {
+        raw: raw.clone(), has_target: false, target: Target.Alias { name: Vec.new() }, selector: .None,
+        verb: Verb.Interactive, verb_explicit: false, help: false, properties: Vec.new(), view: .None,
+        method: .None, arguments: Vec.new(), raw_arguments: Vec.new(), positionals: Vec.new(), modifiers: Vec.new(),
+    }
+}
+
+fn has_mod(c: Command, name: str) -> bool {
+    for m in c.modifiers { if m.name == name { return true } }
+    false
+}
+
+fn slice_of(units: Vec<u16>, spans: Vec<Span>, i: u64) -> Vec<u16> { units.slice(spans[i].start, spans[i].end) }
+
+fn is_assoc_switch(name: str) -> bool { name == "resultclass" || name == "resultrole" || name == "assocclass" }
+
+fn value_is_missing_or_reset(v: SwitchValue) -> bool { v is .Missing || v is .Reset }
+
+fn value_is_reset(v: SwitchValue) -> bool { v is .Reset }
+
+fn target_is_alias(c: Command) -> bool { c.has_target && c.target is .Alias { name: _ } }
+fn target_is_class(c: Command) -> bool { c.has_target && c.target is .Class { name: _ } }
+
+fn parse_inner(raw: Vec<u16>, interactive: bool) -> Command fails { ParseError } {
+    let off = command_start(raw.clone(), interactive)?
+    let units = raw.slice(off, raw.len())
+    let spans = command_tokens(units.clone())?
+    let c = empty_command(raw.clone())
+    let i: u64 = 0
+    while i < spans.len() && switch_prefix(units[spans[i].start]) {
+        let m = modifier(slice_of(units.clone(), spans.clone(), i), Scope.Global, Verb.Interactive)?
+        if value_is_reset(m.value.clone()) && m.has_raw && m.raw_value.len() == 0
+            && i + 1 < spans.len() && !switch_prefix(units[spans[i + 1].start]) {
+            i += 1
+            m.value = SwitchValue.Value { v: unquote(slice_of(units.clone(), spans.clone(), i)) }
+        }
+        if m.name == "?" { c.help = true }
+        c.modifiers.push(m)
+        i += 1
+    }
+    let global_end = i
+    let native_node = has_mod(c.clone(), "node")
+    // A credential switch swallowed by NODE's permissive scanner must not be kept.
+    let gi: u64 = 0
+    while gi < global_end {
+        if c.modifiers[gi].name == "node" && contains_password(slice_of(units.clone(), spans.clone(), gi)) {
+            fail perr(0xABFD, "Invalid command.")
+        }
+        gi += 1
+    }
+    gi = 0
+    while gi < global_end {
+        if c.modifiers[gi].name != "node" { tokens(slice_of(units.clone(), spans.clone(), gi))? }
+        gi += 1
+    }
+    if i == spans.len() {
+        if c.help { c.verb = Verb.Help }
+        return c
+    }
+    let first = unquote(slice_of(units.clone(), spans.clone(), i))
+    if eq_cli(first.clone(), "context") || eq_cli(first.clone(), "quit") || eq_cli(first.clone(), "exit") {
+        c.verb = if eq_cli(first.clone(), "context") { Verb.Context } else { Verb.Exit }
+        c.verb_explicit = true
+        i += 1
+    } else {
+        c.has_target = true
+        if eq_cli(first.clone(), "path") || eq_cli(first.clone(), "class") {
+            let is_class = eq_cli(first.clone(), "class")
+            i += 1
+            let name: Vec<u16> = Vec.new()
+            if i < spans.len() && !switch_prefix(units[spans[i].start]) {
+                name = unquote(slice_of(units.clone(), spans.clone(), i))
+                i += 1
+            }
+            c.target = if is_class { Target.Class { name: name.clone() } } else { Target.Path { name: name.clone() } }
+        } else {
+            c.target = Target.Alias { name: first.clone() }
+            i += 1
+        }
+        c.verb = Verb.List
+        while i < spans.len() {
+            let word = unquote(slice_of(units.clone(), spans.clone(), i))
+            let word_verb = verb_of(word.clone())
+            if eq_cli(word.clone(), "where") {
+                i += 1
+                if i == spans.len() { fail perr(0xACAA, "Invalid Query.") }
+                c.selector = .Some(unquote(slice_of(units.clone(), spans.clone(), i)))
+                i += 1
+                if i < spans.len() {
+                    let next = unquote(slice_of(units.clone(), spans.clone(), i))
+                    if verb_of(next.clone()) is .None && !switch_prefix(units[spans[i].start]) {
+                        fail perr_tok(0xABFD, "Invalid alias verb.", next)
+                    }
+                }
+            } else if word_verb is .Some(_) {
+                c.verb = word_verb ?? Verb.List
+                c.verb_explicit = true
+                i += 1
+                break
+            } else if switch_prefix(units[spans[i].start]) {
+                break
+            } else {
+                if units[spans[i].start] == 92 { fail perr(0xAC5C, "Unexpected switch at this level.") }
+                c.positionals.push(word.clone())
+                i += 1
+            }
+        }
+    }
+    let body_end = i
+    while body_end < spans.len() && !switch_prefix(units[spans[body_end].start]) { body_end += 1 }
+    let body: Vec<u16> = Vec.new()
+    if i < body_end { body = units.slice(spans[i].start, spans[body_end - 1].end) }
+    // Only GET property expressions may carry unfinished quotes; every other span is checked strictly.
+    let si: u64 = 0
+    while si < spans.len() {
+        let skip = (si < global_end && c.modifiers[si].name == "node")
+            || (si == global_end && native_node && target_is_alias(c.clone()))
+        if !skip {
+            if !(c.verb is .Get) || si < i || si >= body_end {
+                tokens(slice_of(units.clone(), spans.clone(), si))?
+            }
+        }
+        si += 1
+    }
+    if c.verb is .Context && body.len() > 0 { fail perr(0xBBF1, "Invalid context syntax.") }
+    if c.verb is .Get {
+        if body.len() > 0 && body[body.len() - 1] == 44 { fail perr(0xACAC, "Invalid Expression.") }
+        let parts = split_commas(body.clone(), false)
+        for p in parts {
+            let uq = unquote(p.clone())
+            if find_u16(uq.clone(), 44) >= 0 { c.properties.push(p.clone()) } else { c.properties.push(uq.clone()) }
+        }
+        if target_is_class(c.clone()) && c.properties.len() > 0 {
+            fail perr(0xACBC, "Invalid GET Expression.")
+        }
+        for p in c.properties.clone() {
+            if p.len() == 0 || relaxed_quote_tokens(p.clone())?.len() != 1 { fail perr(0xACBC, "Invalid GET Expression.") }
+        }
+    } else if c.verb is .List {
+        if body.len() > 0 {
+            if body_end > i + 1 { fail perr(0xACB6, "Invalid LIST expression.") }
+            c.view = .Some(unquote(body.clone()))
+        }
+    } else if c.verb is .Assoc {
+        if body.len() > 0 { fail perr(0xB3C3, "Invalid ASSOC Syntax.") }
+    } else if c.verb is .Call {
+        if i < body_end {
+            c.method = .Some(unquote(slice_of(units.clone(), spans.clone(), i)))
+            if i + 1 < body_end {
+                c.raw_arguments = arguments(units.slice(spans[i + 1].start, spans[body_end - 1].end))?
+                for a in c.raw_arguments.clone() { c.arguments.push(unquote(a.clone())) }
+            }
+        }
+    } else if c.verb is .Create || c.verb is .Set {
+        c.arguments = split_commas(body.clone(), false)
+    }
+    if c.verb is .Call && c.method is .None && body_end == spans.len() && !c.help {
+        fail perr(0xABE2, "Incomplete Command.")
+    }
+    i = body_end
+    if c.verb is .Context && i < spans.len() {
+        let ok = spans.len() == i + 1
+        if ok {
+            let t = unquote(slice_of(units.clone(), spans.clone(), i))
+            ok = eq_cli(t.clone(), "/?") || eq_cli(t.clone(), "-?")
+        }
+        if !ok { fail perr(0xBBF1, "Invalid context syntax.") }
+    }
+    let verb_help = false
+    while i < spans.len() {
+        let token = slice_of(units.clone(), spans.clone(), i)
+        if verb_help { fail perr(0xABE5, "Invalid command.") }
+        if !switch_prefix(token[0]) { fail perr_tok(0xABFD, "Invalid alias verb.", unquote(token.clone())) }
+        let m = try { modifier(token.clone(), Scope.VerbScope, c.verb.clone())? } catch {
+            e => {
+                let e2 = e.clone()
+                if !c.verb_explicit && !(token.len() >= 2 && token[0] == 47 && token[1] == 63) {
+                    e2.code = 0xAC5C
+                    e2.message = "Unexpected switch at this level."
+                }
+                fail e2
+            },
+        }
+        if c.verb is .Assoc && is_assoc_switch(m.name.clone()) && value_is_reset(m.value.clone())
+            && m.has_raw && m.raw_value.len() > 0 {
+            m.value = SwitchValue.Value { v: Vec.new() }
+        }
+        if m.name == "?" { verb_help = true; c.help = true }
+        c.modifiers.push(m)
+        i += 1
+    }
+    if !c.help {
+        for m in c.modifiers.clone() {
+            if c.verb is .Assoc && is_assoc_switch(m.name.clone()) && value_is_missing_or_reset(m.value.clone()) {
+                fail perr(0xB088, "Invalid Assoc Switch.")
+            }
+            if m.name == "format" {
+                if m.value is .Value { v: _ } {
+                    let spec = if m.has_raw { m.raw_value.clone() } else { Vec.new() }
+                    check_format_spec(spec)?
+                }
+            }
+        }
+    }
+    c
+}
+
+/// Parses one command. `interactive` is true for the interactive prompt, which has no program name.
+pub fn parse_command(raw: Vec<u16>, interactive: bool) -> Command fails { ParseError } {
+    try { parse_inner(raw.clone(), interactive)? } catch {
+        e => {
+            let e2 = e.clone()
+            if contains_password(raw.clone()) { e2.token = .None }
+            fail e2
+        },
+    }
+}

@@ -1,0 +1,22 @@
+namespace wmilib
+
+test "hex32 pads to eight digits" {
+    assert hex32(0x80041010) == "80041010"
+    assert hex32(5) == "00000005"
+    assert hex32(0xFFFFFFFF) == "FFFFFFFF"
+}
+
+test "rows render in the value shape" {
+    provide { wmilib.Wmi.Fake } {
+        let rows = wmilib.Wmi.query("root\\cimv2", "SELECT * FROM Win32_Fake")?
+        let want = "Caption=Fake OS\nBuildNumber=26100\nSize=18446744073709551615\nFree=4294967295\nOk=TRUE\nGone=\nIPAddress={\"10.0.0.2\",\"fe80::1\"}\n\n"
+        assert render_rows(rows) == want
+    }
+}
+
+test "an invalid class keeps the full HRESULT" {
+    provide { wmilib.Wmi.Fake } {
+        let code = try { wmilib.Wmi.query("root\\cimv2", "SELECT * FROM Nope")?; 0 } catch { WmiError.Hr { step, code } => code, _ => 1 }
+        assert hex32(code.to_u32()) == "80041010"
+    }
+}

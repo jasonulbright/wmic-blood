@@ -1,0 +1,58 @@
+namespace wmilib
+
+fn arg(i: u64) -> str needs { std.sys.Env } {
+    std.sys.Env.arg(i) ?? ""
+}
+
+/// `q <namespace> <wql>` prints instances in the /value shape.
+/// `m <namespace> <path> <method>` calls a method with no input and prints the out parameters.
+/// `{pid}` in a path becomes this process id.
+fn run() -> str needs { wmilib.Wmi, wmilib.Com, std.sys.Env } fails { WmiError } {
+    let mode = arg(0)
+    if mode == "q" {
+        let rows = Wmi.query(arg(1), arg(2))?
+        return render_rows(rows)
+    }
+    if mode == "m" {
+        let pid = "${Com.current_pid()}"
+        let path = arg(2).replace("{pid}", pid)
+        let row = Wmi.call(arg(1), path, arg(3))?
+        let one: Vec<Row> = Vec.new()
+        one.push(row)
+        return render_rows(one)
+    }
+    if mode == "l" {
+        let n = std.num.parse_u64(arg(1)) ?? 1
+        let total: u64 = 0
+        loop (i: u64 = 0) {
+            if i >= n { break }
+            let rows = Wmi.query(arg(2), arg(3))?
+            total += rows.len()
+            continue(i + 1)
+        }
+        return "loops=${n} rows=${total}\n"
+    }
+    fail WmiError.Bad { what: "usage: q <ns> <wql> | m <ns> <path> <method>" }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    provide { std.Unsafe } {
+        provide { wmilib.Com, wmilib.Vt } {
+            provide { wmilib.Wmi.Com } {
+                let out = try { run()? } catch {
+                    WmiError.Hr { step, code } => {
+                        std.sys.Stdio.eprintln("wmilib: ${step} failed, HRESULT 0x${hex32(code.to_u32())}")
+                        Com.exit_process(code.to_u32())
+                        ""
+                    },
+                    WmiError.Bad { what } => {
+                        std.sys.Stdio.eprintln("wmilib: ${what}")
+                        Com.exit_process(2)
+                        ""
+                    },
+                }
+                std.sys.Stdio.write_out(out)?
+            }
+        }
+    }
+}

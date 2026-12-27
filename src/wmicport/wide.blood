@@ -1,0 +1,96 @@
+namespace wmicport
+
+pub fn wide(s: str) -> Vec<u16> { std.utf16.utf8_to_utf16(s) }
+
+pub fn is_space(u: u16) -> bool { u == 9 || u == 10 || u == 13 || u == 32 }
+
+pub fn trim_ascii(v: Vec<u16>) -> Vec<u16> {
+    let n = v.len()
+    let a: u64 = 0
+    while a < n && is_space(v[a]) { a += 1 }
+    let b = n
+    while b > a && is_space(v[b - 1]) { b -= 1 }
+    v.slice(a, b)
+}
+
+/// WMIC compares command words ignoring case and width. The Rust port calls `CompareStringW`
+/// on Windows. This port folds ASCII, drops soft hyphens and narrows fullwidth forms, which is
+/// what the Rust non-Windows path does for keywords.
+fn fold(u: u16) -> u16 {
+    let c = u
+    if c >= 0xFF01 && c <= 0xFF5E { c = c - 0xFEE0 }
+    if c == 0x3000 { c = 32 }
+    if c >= 97 && c <= 122 { c = c - 32 }
+    c
+}
+
+pub fn eq_cli_w(v: Vec<u16>, t: Vec<u16>) -> bool {
+    if v.len() == 0 || t.len() == 0 { return v.len() == 0 && t.len() == 0 }
+    let a: Vec<u16> = Vec.new()
+    let b: Vec<u16> = Vec.new()
+    for u in v { if u != 0xAD { a.push(fold(u)) } }
+    for u in t { if u != 0xAD { b.push(fold(u)) } }
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn eq_cli(v: Vec<u16>, text: str) -> bool { eq_cli_w(v, wide(text)) }
+
+pub fn eq_wide(a: Vec<u16>, b: Vec<u16>) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn to_text(v: Vec<u16>) -> str { std.utf16.utf16_to_utf8_lossy(v) }
+
+/// Ordinal compare ignoring ASCII case, no width folding (the Rust `eq_ignore_case` for ASCII text).
+pub fn eq_ic(v: Vec<u16>, text: str) -> bool {
+    let t = wide(text)
+    if v.len() != t.len() { return false }
+    let i: u64 = 0
+    while i < v.len() {
+        let a = v[i]
+        let b = t[i]
+        if a >= 97 && a <= 122 { a = a - 32 }
+        if b >= 97 && b <= 122 { b = b - 32 }
+        if a != b { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn eq_ic_str(a: str, b: str) -> bool { eq_ic(wide(a), b) }
+
+pub fn eq_ic_w(a: Vec<u16>, b: Vec<u16>) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x >= 97 && x <= 122 { x = x - 32 }
+        if y >= 97 && y <= 122 { y = y - 32 }
+        if x != y { return false }
+        i += 1
+    }
+    true
+}
+
+/// Lexicographic order of UTF-16 units, as the Rust `Vec<u16>` ordering gives.
+pub fn wide_lt(a: Vec<u16>, b: Vec<u16>) -> bool {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] { return a[i] < b[i] }
+        i += 1
+    }
+    a.len() < b.len()
+}

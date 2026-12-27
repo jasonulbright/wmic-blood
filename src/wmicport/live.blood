@@ -1,0 +1,96 @@
+namespace wmicport
+
+// The join: parse a command line, resolve the alias target, run the query over COM and render the
+// rows with the ported renderers. Only `<alias> get [props] [where] [/value|/format:csv|list|table]`.
+
+pub struct Live { status: u32, out: str, err: str }
+
+fn to_cim(v: Value) -> Cim {
+    match v {
+        .Null => Cim.Null,
+        .Bool(b) => Cim.Bool { b: b },
+        .Int(n) => Cim.Num { text: "${n}" },
+        .Uint64(n) => Cim.Num { text: "${n}" },
+        .Real(f) => Cim.Num { text: "${f}" },
+        .Text(s) => Cim.Str { s: wide(s.clone()) },
+        .List(items) => {
+            let out: Vec<Cim> = Vec.new()
+            for it in items { out.push(to_cim(it.clone())) }
+            Cim.Arr { items: out }
+        },
+    }
+}
+
+fn to_recs(rows: Vec<Row>) -> Vec<Rec> {
+    let out: Vec<Rec> = Vec.new()
+    for r in rows {
+        let props: Vec<Prop> = Vec.new()
+        for p in r.props { props.push(Prop { name: wide(p.name.clone()), value: to_cim(p.value.clone()), system: false }) }
+        out.push(Rec { has_server: false, server: Vec.new(), props: props })
+    }
+    out
+}
+
+/// The text WMIC prints for an HRESULT (`diagnostic` in the Windows backend).
+fn status_text(code: u32) -> str {
+    if code == 0x80041002 { "Not found" }
+    else if code == 0x80041003 { "Access denied" }
+    else if code == 0x80070005 { "Access is denied." }
+    else if code == 0x8004100E { "Invalid namespace" }
+    else if code == 0x80041010 { "Invalid class" }
+    else if code == 0x80041017 { "Invalid query" }
+    else if code == 0x80041008 { "Invalid parameter" }
+    else if code == 0x8004100C { "Not supported" }
+    else if code == 0x800706BA { "The RPC server is unavailable." }
+    else { "Unknown error" }
+}
+
+fn class_of(target: str) -> str {
+    let words = target.split_whitespace()
+    let i: u64 = 0
+    while i + 1 < words.len() {
+        if words[i].lower() == "from" { return words[i + 1].clone() }
+        i += 1
+    }
+    target.clone()
+}
+
+fn joined(names: Vec<Vec<u16>>) -> str {
+    let out = ""
+    let first = true
+    for n in names { if !first { out.push(",") }; first = false; out.push(to_text(n.clone())) }
+    out
+}
+
+fn fail_out(code: u32, msg: str) -> Live { Live { status: code, out: "", err: "${msg}\r\r\n" } }
+
+/// `line` is the command after `wmic`. `computer` is the local node name.
+pub fn run_live(assets: str, line: str, computer: str) -> Live needs { wmicport.Wmi, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let aliases_json = load_json("${assets}/aliases.json")?
+    let store = load_aliases(aliases_json.clone())
+    let c = try { parse_command(wide("wmic ${line}"), false)? } catch { e => { return fail_out(e.code, e.message.clone()) } }
+    let s = try { settings_for_command(default_settings(), c.clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
+    if !c.has_target { return fail_out(0xAC67, "A target alias is required.") }
+    let name: Vec<u16> = match c.target.clone() { .Alias { name: n } => n.clone(), _ => { return fail_out(0xB7D0, "Only alias targets are supported.") } }
+    let at = alias_find(store.clone(), name.clone())
+    if at < 0 { return Live { status: 0xAC67, out: "", err: "${to_text(name.clone())} - Alias not found.\r\r\n" } }
+    if !(c.verb is .Get) || c.help { return fail_out(0xB7D0, "Only GET queries are supported.") }
+    let entry = jlist(aliases_json)[at.to_u64()].clone()
+    let class = class_of(jstr_or(jget(entry, "Target"), ""))
+    let wql = "SELECT ${if c.properties.len() == 0 { "*" } else { joined(c.properties.clone()) }} FROM ${class}"
+    let selector: Vec<u16> = c.selector ?? Vec.new()
+    if selector.len() > 0 { wql.push(" WHERE ${to_text(selector.clone())}") }
+    let req = req_from_command(c.clone())
+    let node = wide(computer)
+    let rows = try { Wmi.query(to_text(s.ns.clone()), wql)? } catch {
+        WmiError.Hr { step, code } => {
+            let o = render_error(req.clone(), MgmtError { code: code.to_u32(), operation: wide(if step == "ConnectServer" { "connect" } else { "query" }), message: wide(status_text(code.to_u32())) }, node.clone())
+            return Live { status: code.to_u32(), out: o.stdout.clone(), err: o.stderr.clone() }
+        },
+        WmiError.Bad { what } => { return fail_out(0xACB2, what.clone()) },
+    }
+    let o = render_objects(req, to_recs(rows), node)
+    if o.unsupported { return fail_out(0xB7D0, "Output format is not supported.") }
+    if o.failed { return fail_out(o.code, o.message.clone()) }
+    Live { status: 0, out: o.stdout.clone(), err: o.stderr.clone() }
+}

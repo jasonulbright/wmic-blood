@@ -1,0 +1,13 @@
+namespace exitspike
+
+@target(os: "windows")
+extern service Proc {
+    fn exit_process(code: u32) = "ExitProcess";
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("é 日本 🙂\n")?
+    provide { Proc } {
+        Proc.exit_process(0x80041010)
+    }
+}

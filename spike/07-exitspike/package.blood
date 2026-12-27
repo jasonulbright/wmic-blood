@@ -1,0 +1,8 @@
+Package {
+    name: "exitspike"
+    version: "0.1.0"
+    entry: "exitspike.main"
+    ffi: Ffi {
+        symbols: ["ExitProcess"]
+    }
+}

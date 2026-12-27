@@ -1,0 +1,260 @@
+namespace wmicport
+
+pub fn is_quote(u: u16) -> bool { u == 34 || u == 39 }
+pub fn switch_prefix(u: u16) -> bool { u == 47 || u == 45 }
+
+pub fn escaped(units: Vec<u16>, at: u64) -> bool {
+    let slashes: u64 = 0
+    let i = at
+    while i > 0 && units[i - 1] == 92 {
+        slashes += 1
+        i -= 1
+    }
+    slashes % 2 == 1
+}
+
+pub fn unquote(units: Vec<u16>) -> Vec<u16> {
+    let n = units.len()
+    if n >= 2 && is_quote(units[0]) {
+        let quote = units[0]
+        let i: u64 = 1
+        while i < n {
+            if units[i] == quote && !escaped(units.clone(), i) {
+                if i == n - 1 { return units.slice(1, i) }
+                break
+            }
+            i += 1
+        }
+    }
+    units.clone()
+}
+
+fn bad_verb(units: Vec<u16>, start: u64, end: u64) -> ParseError {
+    perr_tok(0xABFD, "Invalid alias verb.", units.slice(start, end))
+}
+
+fn tokens_inner(units: Vec<u16>, relaxed: bool) -> Vec<Span> fails { ParseError } {
+    let result: Vec<Span> = Vec.new()
+    let n = units.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_space(units[i]) { i += 1 }
+        if i == n { break }
+        let start = i
+        let quote: u16 = 0
+        let depth: u64 = 0
+        while i < n {
+            let u = units[i]
+            if quote != 0 {
+                if u == quote && !escaped(units.clone(), i) { quote = 0 }
+            } else if is_quote(u) && !escaped(units.clone(), i) {
+                quote = u
+            } else if u == 40 || u == 91 || u == 123 {
+                depth += 1
+            } else if (u == 41 || u == 93 || u == 125) && depth > 0 {
+                depth -= 1
+            } else if is_space(u) && depth == 0 {
+                break
+            }
+            i += 1
+        }
+        if (quote != 0 && !relaxed) || depth != 0 {
+            fail bad_verb(units.clone(), start, i)
+        }
+        result.push(Span { start: start, end: i })
+    }
+    result
+}
+
+pub fn tokens(units: Vec<u16>) -> Vec<Span> fails { ParseError } { tokens_inner(units, false)? }
+
+pub fn relaxed_quote_tokens(units: Vec<u16>) -> Vec<Span> fails { ParseError } { tokens_inner(units, true)? }
+
+fn raw_command_spans(units: Vec<u16>, offset: u64) -> Vec<Span> fails { ParseError } {
+    let split: Vec<Span> = Vec.new()
+    let tail = units.slice(offset, units.len())
+    let spans = relaxed_quote_tokens(tail)?
+    for sp in spans {
+        let s = sp.start + offset
+        let e = sp.end + offset
+        let start = s
+        let quote: u16 = 0
+        let i = s
+        while i < e {
+            let u = units[i]
+            if quote != 0 {
+                if u == quote && !escaped(units.clone(), i) { quote = 0 }
+            } else if is_quote(u) {
+                quote = u
+            } else if u == 47 && i > start {
+                split.push(Span { start: start, end: i })
+                start = i
+            }
+            i += 1
+        }
+        split.push(Span { start: start, end: e })
+    }
+    split
+}
+
+// Native scanner 0x14000e298: a comma ends its first quoted scan, even before the closing quote.
+fn native_node_atom_end(units: Vec<u16>, at0: u64) -> u64 {
+    let n = units.len()
+    let at = at0
+    if at < n {
+        let u = units[at]
+        if u == 40 || u == 41 || u == 44 || u == 45 || u == 47 || u == 61 { return at + 1 }
+    }
+    while at < n {
+        let u = units[at]
+        if u == 9 || u == 32 || u == 40 || u == 41 || u == 44 || u == 45 || u == 47 || u == 61 { break }
+        if is_quote(u) {
+            at += 1
+            while at < n {
+                if units[at] == 44 { return at }
+                if units[at] == u && units[at - 1] != 92 { break }
+                at += 1
+            }
+            if at < n { at += 1 }
+        } else {
+            at += 1
+        }
+    }
+    at
+}
+
+fn node_list_end(units: Vec<u16>, at0: u64) -> u64 {
+    let n = units.len()
+    let at = at0
+    loop (dummy: u64 = 0) {
+        let end = native_node_atom_end(units.clone(), at)
+        at = end
+        while at < n && is_space(units[at]) { at += 1 }
+        if at >= n || units[at] != 44 { return end }
+        at += 1
+        while at < n && is_space(units[at]) { at += 1 }
+        if at == n || switch_prefix(units[at]) { return at }
+        continue(dummy)
+    }
+    end_unreachable()
+}
+
+fn end_unreachable() -> u64 { 0 }
+
+/// Source ranges stay. Switch separators may touch values, and a switch's colon may have spaces around it.
+pub fn command_tokens(units: Vec<u16>) -> Vec<Span> fails { ParseError } {
+    let split = raw_command_spans(units.clone(), 0)?
+    let result: Vec<Span> = Vec.new()
+    let i: u64 = 0
+    while i < split.len() {
+        let start = split[i].start
+        let is_switch = switch_prefix(units[start])
+        let end = split[i].end
+        if is_switch {
+            loop (dummy: u64 = 0) {
+                let next_colon = i + 1 < split.len() && units[split[i + 1].start] == 58
+                if next_colon {
+                    i += 1
+                    end = split[i].end
+                }
+                if units[end - 1] == 58 && i + 1 < split.len() && !switch_prefix(units[split[i + 1].start]) {
+                    i += 1
+                    end = split[i].end
+                } else if !next_colon {
+                    break
+                }
+                continue(dummy)
+            }
+        }
+        let handled = false
+        if is_switch {
+            let colon = find_u16(units.slice(start, end), 58)
+            if colon >= 0 {
+                let c = colon.to_u64()
+                let name = trim_ascii(units.slice(start + 1, start + c))
+                if eq_cli(name, "node") {
+                    let at = start + c + 1
+                    while at < units.len() && is_space(units[at]) { at += 1 }
+                    if at < units.len() && !switch_prefix(units[at]) {
+                        let native_end = node_list_end(units.clone(), at)
+                        if native_end != end {
+                            result.push(Span { start: start, end: native_end })
+                            split = raw_command_spans(units.clone(), native_end)?
+                            i = 0
+                            handled = true
+                        }
+                    }
+                }
+            }
+        }
+        if !handled {
+            result.push(Span { start: start, end: end })
+            i += 1
+        }
+    }
+    result
+}
+
+pub fn find_u16(v: Vec<u16>, x: u16) -> i64 {
+    let i: u64 = 0
+    while i < v.len() {
+        if v[i] == x { return i.to_i64() }
+        i += 1
+    }
+    -1
+}
+
+pub fn contains_password(units: Vec<u16>) -> bool {
+    let at: u64 = 0
+    while at < units.len() {
+        if switch_prefix(units[at]) {
+            let end = units.len()
+            let j = at + 1
+            while j < units.len() {
+                if is_space(units[j]) || units[j] == 58 { end = j; break }
+                j += 1
+            }
+            let e = at + 1
+            while e <= end {
+                if eq_cli(units.slice(at + 1, e), "password") { return true }
+                e += 1
+            }
+        }
+        at += 1
+    }
+    false
+}
+
+fn segment(units: Vec<u16>, strip: bool) -> Vec<u16> {
+    let t = trim_ascii(units)
+    if strip { unquote(t) } else { t }
+}
+
+pub fn split_commas(units: Vec<u16>, strip: bool) -> Vec<Vec<u16>> {
+    let result: Vec<Vec<u16>> = Vec.new()
+    let all_space = true
+    for u in units.clone() { if !is_space(u) { all_space = false } }
+    if all_space { return result }
+    let start: u64 = 0
+    let quote: u16 = 0
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < units.len() {
+        let u = units[i]
+        if quote != 0 {
+            if u == quote && !escaped(units.clone(), i) { quote = 0 }
+        } else if is_quote(u) && !escaped(units.clone(), i) {
+            quote = u
+        } else if u == 40 || u == 91 || u == 123 {
+            depth += 1
+        } else if (u == 41 || u == 93 || u == 125) && depth > 0 {
+            depth -= 1
+        } else if u == 44 && depth == 0 {
+            result.push(segment(units.slice(start, i), strip))
+            start = i + 1
+        }
+        i += 1
+    }
+    result.push(segment(units.slice(start, units.len()), strip))
+    result
+}

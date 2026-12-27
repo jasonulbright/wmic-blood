@@ -1,0 +1,76 @@
+namespace wmicport
+
+fn invalid_cmd() -> ParseError { perr(0xABE5, "Invalid command.") }
+
+pub struct Atom { value: Vec<u16>, quoted: bool, next: u64 }
+
+fn atom(units: Vec<u16>, at0: u64) -> Atom fails { ParseError } {
+    let at = at0
+    while at < units.len() && units[at] == 32 { at += 1 }
+    if at < units.len() && is_quote(units[at]) {
+        let q = units[at]
+        at += 1
+        let start = at
+        while at < units.len() {
+            if units[at] == q {
+                return Atom { value: units.slice(start, at), quoted: true, next: at + 1 }
+            }
+            at += 1
+        }
+        fail invalid_cmd()
+    }
+    let start = at
+    while at < units.len() && units[at] != 44 && units[at] != 58 { at += 1 }
+    let value = trim_ascii(units.slice(start, at))
+    if value.len() == 0 { fail invalid_cmd() }
+    for u in value.clone() {
+        let ok = u >= 128 || (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || (u >= 48 && u <= 57)
+            || u == 95 || u == 46 || u == 92 || u == 61 || u == 40 || u == 41 || u == 63
+        if !ok { fail perr(0xACB4, "Invalid GET switch.") }
+    }
+    Atom { value: value, quoted: false, next: at }
+}
+
+fn split_eq(v: Vec<u16>) -> Vec<Vec<u16>> {
+    let out: Vec<Vec<u16>> = Vec.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < v.len() {
+        if v[i] == 61 { out.push(v.slice(start, i)); start = i + 1 }
+        i += 1
+    }
+    out.push(v.slice(start, v.len()))
+    out
+}
+
+/// Checks a `/FORMAT` value the way the Rust `parse_format_spec` does. Only errors matter here.
+pub fn check_format_spec(value: Vec<u16>) fails { ParseError } {
+    let at: u64 = 0
+    loop (dummy: u64 = 0) {
+        let a = atom(value.clone(), at)?
+        at = a.next
+        if a.quoted && at < value.len() && value[at] == 40 {
+            while at < value.len() && value[at] != 44 && value[at] != 58 { at += 1 }
+        }
+        while at < value.len() && value[at] == 58 {
+            at += 1
+            while at < value.len() && (value[at] == 9 || value[at] == 32) { at += 1 }
+            if at >= value.len() || !is_quote(value[at]) { fail invalid_cmd() }
+            let t = atom(value.clone(), at)?
+            at = t.next
+            let comma = find_u16(t.value.clone(), 44)
+            if comma >= 0 {
+                let head = split_eq(t.value.slice(0, comma.to_u64()))
+                let parts: u64 = 0
+                for p in head { if p.len() > 0 { parts += 1 } }
+                if parts < 2 { fail invalid_cmd() }
+                fail perr(0x80004005, "ERROR:\r\r\nDescription = Unspecified error")
+            }
+            if split_eq(t.value.clone()).len() < 2 { fail invalid_cmd() }
+        }
+        if at == value.len() { break }
+        if value[at] != 44 { fail invalid_cmd() }
+        at += 1
+        continue(dummy)
+    }
+}

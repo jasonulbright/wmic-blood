@@ -1,0 +1,450 @@
+namespace wmicport
+
+// Contextual help, generated from alias data and the en-US message catalog.
+// Port of wmic-compat src/render/help.rs for the paths that need no provider schema (schema = None).
+
+const NL: str = "\r\r\n"
+
+fn msg(m: Messages, key: str) -> str { jstr_or(jget(m.v.clone(), key), "") }
+
+fn msg2(m: Messages, group: str, key: str) -> str { jstr_or(jget(jget(m.v.clone(), group), key), "") }
+
+fn has_msg2(m: Messages, group: str, key: str) -> bool { jstr(jget(jget(m.v.clone(), group), key)) is .Some(_) }
+
+fn padr(s: str, n: u64) -> str {
+    let out = s.clone()
+    let k = s.len()
+    while k < n {
+        out.push(" ")
+        k += 1
+    }
+    out
+}
+
+fn sub(s: str, a: u64, b: u64) -> str { s[a..b] }
+
+fn find_str(hay: str, needle: str) -> u64 {
+    let n = needle.len()
+    let i: u64 = 0
+    while i + n <= hay.len() {
+        if sub(hay, i, i + n) == needle { return i }
+        i += 1
+    }
+    hay.len()
+}
+
+fn upper(s: str) -> str {
+    let out = ""
+    for u in wide(s) {
+        let c = u
+        if c >= 97 && c <= 122 { c = c - 32 }
+        out.push(to_text([c]))
+    }
+    out
+}
+
+fn lower(s: str) -> str {
+    let out = ""
+    for u in wide(s) {
+        let c = u
+        if c >= 65 && c <= 90 { c = c + 32 }
+        out.push(to_text([c]))
+    }
+    out
+}
+
+/// Stable order of `keys` by byte value, as the Rust `sort_by_key` on `String` gives.
+fn sorted_idx(keys: Vec<str>) -> Vec<u64> {
+    let idx: Vec<u64> = Vec.new()
+    let i: u64 = 0
+    while i < keys.len() {
+        let pos = idx.len()
+        while pos > 0 && keys[i] < keys[idx[pos - 1]] { pos -= 1 }
+        try { idx.insert(pos, i)? } catch { _ => {} }
+        i += 1
+    }
+    idx
+}
+
+fn qualifier(quals: Vec<AQual>, name: str) -> Option<str> {
+    for q in quals {
+        if eq_ic_str(q.name.clone(), name) { return q.first.clone() }
+    }
+    .None
+}
+
+fn is_true(o: Option<str>) -> bool {
+    match o { .Some(s) => eq_ic_str(s.clone(), "true"), .None => false }
+}
+
+fn property_row(p: AProp) -> str {
+    let ty = qualifier(p.quals.clone(), "CIMTYPE") ?? "N/A"
+    let read = qualifier(p.quals.clone(), "read")
+    let write = qualifier(p.quals.clone(), "write")
+    let op = "Read"
+    if read is .None && write is .None {
+        op = "N/A"
+    } else if is_true(read.clone()) && is_true(write.clone()) && read is .Some(_) && write is .Some(_) {
+        op = "Read/Write"
+    } else if write is .Some(_) && is_true(write.clone()) {
+        op = "Write"
+    }
+    "${padr(p.name.clone(), 35)}\t${padr(ty, 20)}\t${padr(op, 10)}${NL}"
+}
+
+/// The FULL format's properties, sorted by name with adjacent duplicates removed.
+fn full_properties(a: AliasDef) -> Vec<AProp> {
+    let out: Vec<AProp> = Vec.new()
+    for f in a.formats.clone() {
+        if eq_ic_str(f.name.clone(), "full") {
+            let names: Vec<str> = Vec.new()
+            for p in f.props.clone() { names.push(p.name.clone()) }
+            let idx = sorted_idx(names)
+            let last = ""
+            let have = false
+            for k in idx {
+                let p = f.props[k].clone()
+                if !(have && p.name == last) { out.push(p.clone()) }
+                last = p.name.clone()
+                have = true
+            }
+            return out
+        }
+    }
+    out
+}
+
+fn contains_ic(c: Command, name: str) -> bool {
+    for p in c.properties.clone() { if eq_ic(p.clone(), name) { return true } }
+    false
+}
+
+fn property_help(a: AliasDef, c: Command, m: Messages) -> str {
+    let out = ""
+    let props = full_properties(a.clone())
+    let get_header = msg(m, "get_header")
+    let get_footer = msg(m, "get_footer")
+    if c.properties.len() == 0 && props.len() == 0 {
+        out.push(sub(get_header, 0, find_str(get_header.clone(), "The following properties")))
+        out.push(sub(get_footer, NL.len(), get_footer.len()))
+        return out
+    }
+    if c.properties.len() == 0 {
+        out.push(get_header.clone())
+        for p in props { out.push(property_row(p.clone())) }
+    } else {
+        out.push(NL)
+        let any = false
+        for name in c.properties.clone() {
+            for p in props.clone() { if eq_ic(name.clone(), p.name.clone()) { any = true } }
+        }
+        if any { out.push(sub(get_header, find_str(get_header.clone(), "Property\t"), get_header.len())) }
+        for name in c.properties.clone() {
+            let found = false
+            for p in props.clone() {
+                if !found && eq_ic(name.clone(), p.name.clone()) {
+                    out.push(property_row(p.clone()))
+                    found = true
+                }
+            }
+            if !found {
+                out.push(to_text(name.clone()))
+                out.push(" - Invalid property(s).${NL}")
+            }
+        }
+    }
+    out.push(get_footer)
+    out
+}
+
+fn parameter_text(p: AParam) -> str {
+    let input = is_true(qualifier(p.quals.clone(), "in"))
+    let output = is_true(qualifier(p.quals.clone(), "out"))
+    let dir = "IN "
+    if input && output { dir = "IN/OUT" } else if !input && output { dir = "OUT" }
+    "[${dir}]${p.para_id}(${p.ty ?? "N/A"})"
+}
+
+fn method_help(a: AliasDef, c: Command, m: Messages) -> str {
+    let out = ""
+    let call_header = msg(m, "call_header")
+    if c.method is .None && a.verbs.len() == 0 {
+        out.push(sub(call_header, 0, find_str(call_header.clone(), "The following alias")))
+        out.push("User defined verb(s) or method(s) not available for the target WMI class.${NL}")
+        out.push(NL)
+        return out
+    }
+    if c.method is .None { out.push(call_header.clone()) }
+    out.push(msg(m, "method_heading"))
+    let names: Vec<str> = Vec.new()
+    for v in a.verbs.clone() { names.push(v.name.clone()) }
+    let order = sorted_idx(names)
+    for k in order {
+        let verb = a.verbs[k].clone()
+        let want = match c.method.clone() { .Some(n) => eq_cli(n.clone(), verb.name.clone()), .None => true }
+        if want {
+            if verb.params.len() == 0 {
+                out.push("${padr(verb.name.clone(), 24)}\t\t\t\t\t${padr("(null)", 15)}\r\n")
+                out.push(NL)
+                out.push(NL)
+            } else {
+                // The native tool orders parameters by the text of their index, so 10 sorts before 2.
+                let keys: Vec<str> = Vec.new()
+                let n: u64 = 0
+                while n < verb.params.len() { keys.push("${n}"); n += 1 }
+                let porder = sorted_idx(keys)
+                let first = true
+                for pi in porder {
+                    let p = verb.params[pi].clone()
+                    if first {
+                        out.push("${padr(verb.name.clone(), 24)}${padr(parameter_text(p.clone()), 36)}\t${padr("(null)", 15)}\r\n")
+                    } else {
+                        out.push("\t\t\t${padr(parameter_text(p.clone()), 36)}\t\r\n")
+                    }
+                    first = false
+                    out.push(NL)
+                }
+            }
+        }
+    }
+    out.push(NL)
+    out
+}
+
+fn system_names() -> Vec<str> {
+    ["__CLASS", "__DERIVATION", "__DYNASTY", "__GENUS", "__NAMESPACE", "__PATH", "__PROPERTY_COUNT", "__RELPATH", "__SERVER", "__SUPERCLASS"]
+}
+
+fn join(items: Vec<str>, sep: str) -> str {
+    let out = ""
+    let first = true
+    for s in items {
+        if !first { out.push(sep) }
+        first = false
+        out.push(s.clone())
+    }
+    out
+}
+
+fn list_help(a: AliasDef, c: Command, m: Messages) -> str {
+    let out = ""
+    if c.view is .Some(_) { return msg(m, "list_footer") }
+    out.push(msg(m, "list_header"))
+    let keys: Vec<str> = Vec.new()
+    for f in a.formats.clone() { keys.push(f.name.clone()) }
+    let order = sorted_idx(keys)
+    let last = ""
+    let have = false
+    for k in order {
+        let f = a.formats[k].clone()
+        let dup = have && f.name == last
+        last = f.name.clone()
+        have = true
+        if !dup {
+            let names: Vec<str> = Vec.new()
+            for p in f.props.clone() { names.push(p.name.clone()) }
+            let skip = false
+            if names.len() == 0 {
+                let l = lower(f.name.clone())
+                if l == "system" { names = system_names() }
+                else if l == "instance" { names.push("__PATH") }
+                else if l == "writeable" { skip = true }
+            }
+            if !skip { out.push("${padr(f.name.clone(), 26)}- ${join(names, ", ")}${NL}") }
+        }
+    }
+    out.push(msg(m, "list_footer"))
+    out
+}
+
+fn write_help(a: Option<AliasDef>, verb_is_create: bool, m: Messages) -> str {
+    let out = ""
+    let props: Vec<AProp> = Vec.new()
+    match a {
+        .Some(def) => {
+            if verb_is_create {
+                props = full_properties(def.clone())
+            } else {
+                for f in def.formats.clone() {
+                    if eq_ic_str(f.name.clone(), "writeable") && props.len() == 0 { props = f.props.clone() }
+                }
+            }
+        },
+        .None => {},
+    }
+    let header = if verb_is_create { msg(m, "create_header") } else { msg(m, "set_header") }
+    if props.len() == 0 {
+        out.push(sub(header, 0, find_str(header.clone(), "The following")))
+        if !verb_is_create { out.push("INFO: Writeable properties are not available for this alias or class.${NL}${NL}") }
+        return out
+    }
+    out.push(header.clone())
+    let names: Vec<str> = Vec.new()
+    for p in props.clone() { names.push(p.name.clone()) }
+    let order = sorted_idx(names)
+    let last = ""
+    let have = false
+    for k in order {
+        let p = props[k].clone()
+        if !(have && p.name == last) { out.push(property_row(p.clone())) }
+        last = p.name.clone()
+        have = true
+    }
+    out.push(NL)
+    out
+}
+
+fn schema_method_help(c: Command, m: Messages) -> str {
+    // No provider schema: an unnamed CALL gets the header; a named one gets only the heading.
+    let out = ""
+    let h = msg(m, "schema_call_header")
+    if c.method is .None {
+        out.push(sub(h, 0, find_str(h.clone(), "The following")))
+        out.push("User defined verb(s) or method(s) not available for the target WMI class.${NL}")
+        out.push(NL)
+        return out
+    }
+    out.push(msg(m, "method_heading"))
+    out.push(NL)
+    out
+}
+
+fn schema_property_help(c: Command, m: Messages) -> str {
+    let out = ""
+    let get_header = msg(m, "get_header")
+    if c.properties.len() == 0 { out.push(get_header.clone()) } else { out.push(NL) }
+    out.push(msg(m, "get_footer"))
+    out
+}
+
+fn global_help(c: Command, store: AliasStore, m: Messages) -> str {
+    let out = ""
+    out.push(msg(m, "global_header"))
+    let keys: Vec<str> = Vec.new()
+    for a in store.defs.clone() { keys.push(upper(a.friendly.clone())) }
+    let order = sorted_idx(keys)
+    let brief = false
+    for md in c.modifiers.clone() {
+        if md.name == "?" {
+            match md.value.clone() {
+                .Value { v: v } => { if eq_ic(v.clone(), "brief") { brief = true } },
+                _ => {},
+            }
+        }
+    }
+    for k in order {
+        let a = store.defs[k].clone()
+        let d = wide(a.description.clone())
+        if brief && d.len() > 48 { d = d.slice(0, 48); d.append_copy(wide("...")) }
+        out.push("${padr(upper(a.friendly.clone()), 25)}- ${to_text(d)}${NL}")
+    }
+    out.push(msg(m, "global_footer"))
+    out
+}
+
+fn alias_usage(a: AliasDef) -> str {
+    let out = ""
+    let name = upper(a.friendly.clone())
+    out.push(NL)
+    out.push("${name} - ${a.description}${NL}")
+    out.push(NL)
+    out.push("HINT: BNF for Alias usage.${NL}")
+    out.push("(<alias> [WMIObject] | <alias> [<path where>] | [<alias>] <path where>) [<verb clause>].${NL}")
+    out.push(NL)
+    out.push("USAGE:${NL}")
+    out.push(NL)
+    let has_write = false
+    for f in a.formats.clone() { if eq_ic_str(f.name.clone(), "writeable") { has_write = true } }
+    let usages = ["ASSOC [<format specifier>]", "CALL <method name> [<actual param list>]", "CREATE <assign list>",
+        "DELETE", "GET [<property list>] [<get switches>]", "LIST [<list format>] [<list switches>]", "SET [<assign list>]"]
+    for u in usages {
+        let skip = (u.starts_with("CALL ") && a.verbs.len() == 0) || (u.starts_with("SET ") && !has_write)
+        if !skip { out.push("${name} ${u}${NL}") }
+    }
+    out.push(NL)
+    out
+}
+
+/// Renders help for a parsed command, as `render_help` does with no provider schema.
+pub fn render_help(c: Command, store: AliasStore, m: Messages) -> str fails { ParseError } {
+    // /REPEAT must follow /EVERY.
+    let ri: i64 = -1
+    let ei: i64 = -1
+    let n: u64 = 0
+    for md in c.modifiers.clone() {
+        if md.name == "repeat" && ri < 0 { ri = n.to_i64() }
+        if md.name == "every" && ei < 0 { ei = n.to_i64() }
+        n += 1
+    }
+    if ri >= 0 && !(ei >= 0 && ei < ri) {
+        fail perr(0xB0A6, "HINT: /REPEAT should always follow /EVERY switch.")
+    }
+    if c.help {
+        // The last verb-level switch other than /? picks the help text.
+        let pick = ""
+        for md in c.modifiers.clone() {
+            if md.scope is .VerbScope && md.name != "?" { pick = md.name.clone() }
+        }
+        if pick != "" {
+            if pick == "nointeractive" { fail perr(0xABE5, "Invalid command.") }
+            if has_msg2(m, "verb_switches", pick.clone()) { return msg2(m, "verb_switches", pick) }
+        }
+    }
+    if !c.has_target {
+        let out = ""
+        if c.verb is .Context {
+            out.push(msg2(m, "others", "context"))
+        } else {
+            let sw = ""
+            for md in c.modifiers.clone() {
+                if md.scope is .Global && md.name != "?" && md.value is .Missing { sw = md.name.clone() }
+            }
+            if sw != "" {
+                if has_msg2(m, "switches", sw.clone()) { out.push(msg2(m, "switches", sw)) }
+            } else {
+                out.push(global_help(c.clone(), store.clone(), m))
+            }
+        }
+        return out
+    }
+    match c.target.clone() {
+        .Alias { name: name } => {
+            let at = alias_find(store.clone(), name.clone())
+            if at < 0 { fail perr(0xACB2, "Alias not found.") }
+            let a = store.defs[at.to_u64()].clone()
+            if c.verb is .Call && c.method is .Some(_) {
+                let meth = c.method ?? Vec.new()
+                let known = false
+                for v in a.verbs.clone() { if eq_cli(meth.clone(), v.name.clone()) { known = true } }
+                if !known { fail perr_tok(0xABFD, "Invalid alias verb.", meth.clone()) }
+            }
+            if !c.verb_explicit { return alias_usage(a.clone()) }
+            match c.verb.clone() {
+                .Get => { return property_help(a.clone(), c.clone(), m) },
+                .List => { return list_help(a.clone(), c.clone(), m) },
+                .Assoc => { return msg2(m, "others", "assoc") },
+                .Call => { return method_help(a.clone(), c.clone(), m) },
+                .Set => { return write_help(.Some(a.clone()), false, m) },
+                .Create => { return write_help(.Some(a.clone()), true, m) },
+                .Delete => { return msg(m, "delete_alias") },
+                _ => { fail perr(0xACB2, "Not supported") },
+            }
+        },
+        .Class { name: name } => {
+            if c.verb is .Set { return write_help(.None, false, m) }
+            if c.verb is .Create { return write_help(.None, true, m) }
+            if c.verb is .Delete { return msg(m, "delete_class") }
+            if c.verb is .Call { return schema_method_help(c.clone(), m) }
+            if c.verb is .Get && c.verb_explicit { return "${msg(m, "schema_get_header")}${msg(m, "get_footer")}" }
+            return msg2(m, "others", if name.len() == 0 { "class" } else { "class_target" })
+        },
+        .Path { name: _ } => {
+            if c.verb is .Set { return write_help(.None, false, m) }
+            if c.verb is .Create { return write_help(.None, true, m) }
+            if c.verb is .Delete { return msg(m, "delete_alias") }
+            if c.verb is .Call { return schema_method_help(c.clone(), m) }
+            if c.verb_explicit && c.verb is .Get { return schema_property_help(c.clone(), m) }
+            return msg2(m, "others", "path")
+        },
+    }
+}

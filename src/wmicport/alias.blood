@@ -1,0 +1,99 @@
+namespace wmicport
+
+// Alias metadata. The data file is wmic-compat's assets/aliases.json (81 aliases). It stays data,
+// as in the Rust store: nothing here enumerates providers.
+
+pub struct AQual { name: str, first: Option<str> }
+
+pub struct AProp { name: str, quals: Vec<AQual> }
+
+pub struct AFormat { name: str, props: Vec<AProp> }
+
+pub struct AParam { para_id: str, ty: Option<str>, quals: Vec<AQual> }
+
+pub struct AVerb { name: str, params: Vec<AParam> }
+
+pub struct AliasDef { friendly: str, description: str, formats: Vec<AFormat>, verbs: Vec<AVerb> }
+
+pub struct AliasStore { defs: Vec<AliasDef> }
+
+pub struct Messages { v: std.json.Value }
+
+pub fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { _ => std.json.Value.Null }
+}
+
+pub fn jstr(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value: s } => .Some(s.clone()),
+        _ => .None,
+    }
+}
+
+pub fn jstr_or(v: std.json.Value, dflt: str) -> str { jstr(v) ?? dflt }
+
+/// The elements of a JSON list, or an empty list for null and other values.
+pub fn jlist(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = Vec.new()
+    match v {
+        .List { items: items } => {
+            let i: u64 = 0
+            while i < items.len() {
+                out.push(items[i].clone())
+                i += 1
+            }
+        },
+        _ => {},
+    }
+    out
+}
+
+fn load_quals(v: std.json.Value) -> Vec<AQual> {
+    let out: Vec<AQual> = Vec.new()
+    for q in jlist(v) {
+        let vals = jlist(jget(q.clone(), "QualifierValue"))
+        let first: Option<str> = .None
+        if vals.len() > 0 { first = jstr(vals[0].clone()) }
+        out.push(AQual { name: jstr_or(jget(q.clone(), "Name"), ""), first: first })
+    }
+    out
+}
+
+pub fn load_aliases(root: std.json.Value) -> AliasStore {
+    let defs: Vec<AliasDef> = Vec.new()
+    for a in jlist(root) {
+        let desc = jstr(jget(a.clone(), "LocalizedDescription")) ?? jstr_or(jget(a.clone(), "Description"), "")
+        let formats: Vec<AFormat> = Vec.new()
+        for f in jlist(jget(a.clone(), "Formats")) {
+            let props: Vec<AProp> = Vec.new()
+            for p in jlist(jget(f.clone(), "Properties")) {
+                props.push(AProp { name: jstr_or(jget(p.clone(), "Name"), ""), quals: load_quals(jget(p.clone(), "Qualifiers")) })
+            }
+            formats.push(AFormat { name: jstr_or(jget(f.clone(), "Name"), ""), props: props })
+        }
+        let verbs: Vec<AVerb> = Vec.new()
+        for vb in jlist(jget(a.clone(), "Verbs")) {
+            let params: Vec<AParam> = Vec.new()
+            for p in jlist(jget(vb.clone(), "Parameters")) {
+                params.push(AParam {
+                    para_id: jstr_or(jget(p.clone(), "ParaId"), ""),
+                    ty: jstr(jget(p.clone(), "Type")),
+                    quals: load_quals(jget(p.clone(), "Qualifiers")),
+                })
+            }
+            verbs.push(AVerb { name: jstr_or(jget(vb.clone(), "Name"), ""), params: params })
+        }
+        defs.push(AliasDef { friendly: jstr_or(jget(a.clone(), "FriendlyName"), ""), description: desc, formats: formats, verbs: verbs })
+    }
+    AliasStore { defs: defs }
+}
+
+/// Index of the alias whose name equals `name` (command-language comparison), or -1.
+pub fn alias_find(store: AliasStore, name: Vec<u16>) -> i64 {
+    let i: u64 = 0
+    while i < store.defs.len() {
+        if eq_ic(name.clone(), store.defs[i].friendly.clone()) { return i.to_i64() }
+        i += 1
+    }
+    -1
+}

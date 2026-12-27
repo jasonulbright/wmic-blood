@@ -1,0 +1,92 @@
+namespace wmicport
+
+/// An assignment outside quotes. Returns found, name and value.
+pub struct Named { found: bool, name: Vec<u16>, value: Vec<u16> }
+
+pub fn named_argument(units: Vec<u16>) -> Named {
+    let none = Named { found: false, name: Vec.new(), value: Vec.new() }
+    let quote: u16 = 0
+    let at: u64 = 0
+    while at < units.len() {
+        let u = units[at]
+        if u == 44 { return none }
+        if quote != 0 {
+            if u == quote && (at == 0 || units[at - 1] != 92) { quote = 0 }
+        } else if is_quote(u) {
+            quote = u
+        } else if u == 61 {
+            let name = trim_ascii(units.slice(0, at))
+            return Named { found: true, name: unquote(name), value: trim_ascii(units.slice(at + 1, units.len())) }
+        }
+        at += 1
+    }
+    none
+}
+
+fn invalid_format() -> ParseError {
+    perr(0xB7CE, "Invalid format.\r\r\nHint: <paramlist> = <param> [, <paramlist>].")
+}
+
+fn invalid_named() -> ParseError {
+    perr(0xADDC, "Invalid named parameter list.\r\r\nHint: <named param list> ::= <named param> | <named param> <named param list> where <named param> ::= <param name>=<param value>")
+}
+
+pub fn arguments(units: Vec<u16>) -> Vec<Vec<u16>> fails { ParseError } {
+    let spans = tokens(units.clone())?
+    let empty: Vec<Vec<u16>> = Vec.new()
+    if spans.len() == 0 { return empty }
+    let first = spans[0]
+    let named = named_argument(units.slice(first.start, first.end)).found
+    if !named && spans.len() > 1 && units[spans[1].start] == 61 { named = true }
+    if !named {
+        let values = split_commas(units.clone(), false)
+        if values.len() > 1 {
+            let any_named = false
+            for v in values.clone() { if named_argument(v).found { any_named = true } }
+            if any_named { fail invalid_format() }
+        }
+        return values
+    }
+    let at: u64 = 0
+    let token: u64 = 0
+    let result: Vec<Vec<u16>> = Vec.new()
+    while at < units.len() {
+        while at < units.len() && is_space(units[at]) { at += 1 }
+        let start = at
+        let quote: u16 = 0
+        while at < units.len() {
+            let u = units[at]
+            if quote != 0 {
+                if u == quote && (at == 0 || units[at - 1] != 92) { quote = 0 }
+            } else if is_quote(u) {
+                quote = u
+            } else if u == 40 || u == 41 {
+                fail invalid_format()
+            } else if u == 44 {
+                fail invalid_named()
+            } else if is_space(u) || u == 61 {
+                break
+            }
+            at += 1
+        }
+        let name = trim_ascii(units.slice(start, at))
+        if name.len() == 0 { fail invalid_format() }
+        while at < units.len() && is_space(units[at]) { at += 1 }
+        if at >= units.len() || units[at] != 61 { fail invalid_named() }
+        at += 1
+        while at < units.len() && is_space(units[at]) { at += 1 }
+        while token < spans.len() && spans[token].end <= at { token += 1 }
+        if token >= spans.len() { fail invalid_named() }
+        let span = spans[token]
+        let value = units.slice(at, span.end)
+        let bad = split_commas(value.clone(), false).len() != 1 || named_argument(value.clone()).found
+        if token + 1 < spans.len() && units[spans[token + 1].start] == 61 { bad = true }
+        if bad { fail invalid_named() }
+        let arg = name.clone()
+        arg.push(61)
+        arg.append_copy(value)
+        result.push(arg)
+        at = span.end
+    }
+    result
+}

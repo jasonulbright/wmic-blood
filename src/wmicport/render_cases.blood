@@ -1,0 +1,83 @@
+namespace wmicport
+
+// Cases from wmic-compat tests/rendering.rs. The records are the ones the Rust tests build by hand.
+
+fn p(name: str, v: Cim) -> Prop { Prop { name: wide(name), value: v.clone(), system: false } }
+fn s(t: str) -> Cim { Cim.Str { s: wide(t) } }
+fn rec(props: Vec<Prop>) -> Rec { Rec { has_server: true, server: wide("DESKTOP-N4H9E7R"), props: props.clone() } }
+fn req_of(line: str) -> RReq {
+    let c = try { parse_command(wide(line), true)? } catch { _ => { return RReq { verb: Verb.Help, properties: Vec.new(), display: Vec.new(), has_view: false, modifiers: Vec.new() } } }
+    req_from_command(c)
+}
+
+fn types_record() -> Rec {
+    let arr: Vec<Cim> = Vec.new()
+    arr.push(s("en-US"))
+    let props: Vec<Prop> = Vec.new()
+    props.push(p("MUILanguages", Cim.Arr { items: arr }))
+    props.push(p("Primary", Cim.Bool { b: true }))
+    props.push(p("OtherTypeDescription", Cim.Null))
+    rec(props)
+}
+
+fn os_record() -> Rec {
+    let props: Vec<Prop> = Vec.new()
+    props.push(p("Version", s("10.0.26200")))
+    props.push(p("Caption", s("Microsoft Windows 11 Pro")))
+    rec(props)
+}
+
+fn query_error() -> MgmtError { MgmtError { code: 0x80041017, operation: wide("query"), message: wide("Invalid query") } }
+
+fn same(name: str, got: str, want: str) -> str {
+    if got == want { "" } else { "MISMATCH ${name}\n  got=[${got}]\n  want=[${want}]\n" }
+}
+
+/// `render <fixtures>`: renders the hand-built records and compares with the captured reference bytes.
+fn run_render(fixtures: str) -> str needs { std.sys.Fs } {
+    let node = wide("DESKTOP-N4H9E7R")
+    let report = ""
+    let total: u64 = 0
+    let one: Vec<Rec> = Vec.new()
+    one.push(os_record())
+    let o1 = render_objects(req_of("os get Version,Caption"), one.clone(), node.clone())
+    report.push(same("os-get-reversed", o1.stdout.clone(), read_expected("${fixtures}/reference/os-get-reversed.stdout.bin")))
+    report.push(same("os-get-reversed.err", o1.stderr.clone(), ""))
+    let o2 = render_objects(req_of("os get Caption,Version /value"), one.clone(), node.clone())
+    report.push(same("os-get-value", o2.stdout.clone(), read_expected("${fixtures}/reference/os-get-value.stdout.bin")))
+    let ty: Vec<Rec> = Vec.new()
+    ty.push(types_record())
+    let o3 = render_objects(req_of("os get MUILanguages,Primary,OtherTypeDescription /value"), ty.clone(), node.clone())
+    report.push(same("types-value", o3.stdout.clone(), read_expected("${fixtures}/type-reference/types-value.stdout.bin")))
+    let o4 = render_objects(req_of("os get MUILanguages,Primary,OtherTypeDescription"), ty.clone(), node.clone())
+    report.push(same("types-table", o4.stdout.clone(), read_expected("${fixtures}/type-reference/types-table.stdout.bin")))
+    let none: Vec<Rec> = Vec.new()
+    let o5 = render_objects(req_of("os where Caption='missing' get Caption"), none.clone(), node.clone())
+    report.push(same("os-empty.out", o5.stdout.clone(), read_expected("${fixtures}/reference/os-empty.stdout.bin")))
+    report.push(same("os-empty.err", o5.stderr.clone(), read_expected("${fixtures}/reference/os-empty.stderr.bin")))
+    let o6 = render_error(req_of("os get WmicResearchPropertyDoesNotExist"), query_error(), node.clone())
+    report.push(same("error-property.out", o6.stdout.clone(), read_expected("${fixtures}/reference/error-property.stdout.bin")))
+    report.push(same("error-property.err", o6.stderr.clone(), read_expected("${fixtures}/reference/error-property.stderr.bin")))
+    // inline expectations of tests/rendering.rs
+    let modes = ["", " /value", " /format:csv", " /format:mof"]
+    let wants = ["\r\r\n\r\r\n", "\r\r\n\r\r\n\r\r\n", "\r\r\nNode,\r\r\n", "\r\r\n"]
+    let i: u64 = 0
+    while i < 4 {
+        let e = render_objects(req_of("os where Caption='missing' get Caption${modes[i]}"), none.clone(), wide("TEST"))
+        report.push(same("empty${modes[i]}.out", e.stdout.clone(), wants[i].clone()))
+        report.push(same("empty${modes[i]}.err", e.stderr.clone(), "No Instance(s) Available.\r\r\n"))
+        i += 1
+    }
+    let j: u64 = 1
+    while j < 4 {
+        let e = render_error(req_of("os get Caption${modes[j]}"), query_error(), wide("TEST"))
+        report.push(same("failed${modes[j]}.out", e.stdout.clone(), wants[j].clone()))
+        report.push(same("failed${modes[j]}.err", e.stderr.clone(), "Node - TEST\r\r\nERROR:\r\r\nDescription = Invalid query\r\r\n"))
+        j += 1
+    }
+    let arr: Vec<Cim> = Vec.new()
+    arr.push(s("one"))
+    arr.push(s("two"))
+    report.push(same("display-array", to_text(display_value(Cim.Arr { items: arr })), "{\"one\",\"two\"}"))
+    if report == "" { "render cases: all 24 comparisons match\n" } else { report }
+}

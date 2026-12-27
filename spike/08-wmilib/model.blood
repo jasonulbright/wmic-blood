@@ -1,0 +1,115 @@
+namespace wmilib
+
+/// A failure from the WMI layer. `Hr` carries the HRESULT, so a caller can exit with the full 32-bit status.
+pub enum WmiError {
+    Hr { step: str, code: i32 },
+    Bad { what: str },
+}
+
+/// A CIM value. WMI sends `uint32` as a signed 32-bit VARIANT and `uint64` as a string,
+/// so the CIM type, not the VARIANT type, decides the variant of this enum.
+pub enum Value {
+    Null,
+    Bool { v: bool },
+    Int { v: i64 },
+    Uint64 { v: u64 },
+    Real { v: f64 },
+    Text { v: str },
+    List { v: Vec<Value> },
+}
+
+pub struct Prop { name: str, cim: u32, value: Value }
+
+pub struct Row { props: Vec<Prop> }
+
+/// What the port's command layer asks of a backend. A layer answers it: COM on Windows, a fake in tests.
+pub service wmilib.Wmi {
+    fn query(ns: str, wql: str) -> Vec<Row> fails { WmiError };
+    fn call(ns: str, path: str, method: str) -> Row fails { WmiError };
+}
+
+const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"];
+
+pub fn hex32(v: u32) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < 8 {
+        let shift = (7 - i) * 4
+        let nib = (v >> shift.to_u32()) & 15
+        out.push(HEX[nib.to_u64()])
+        i += 1
+    }
+    out
+}
+
+pub fn render_value(v: Value) -> str {
+    match v {
+        .Null => "",
+        .Bool(b) => if b { "TRUE" } else { "FALSE" },
+        .Int(n) => "${n}",
+        .Uint64(n) => "${n}",
+        .Real(f) => "${f}",
+        .Text(s) => s.clone(),
+        .List(items) => {
+            let out = "{"
+            let first = true
+            for it in items {
+                if !first { out.push(",") }
+                first = false
+                let part = render_value(it.clone())
+                if it is .Text(_) { out.push("\"") }
+                out.push(part)
+                if it is .Text(_) { out.push("\"") }
+            }
+            out.push("}")
+            out
+        },
+    }
+}
+
+/// The `/value` shape of classic WMIC: `Name=Value` lines, a blank line after each instance.
+pub fn render_rows(rows: Vec<Row>) -> str {
+    let out = ""
+    for row in rows {
+        for p in row.props {
+            out.push(p.name)
+            out.push("=")
+            out.push(render_value(p.value.clone()))
+            out.push("\n")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// Fixed answers for tests. The class `Nope` fails with WBEM_E_INVALID_CLASS.
+pub layer wmilib.Wmi.Fake: wmilib.Wmi {
+    fn query(ns: str, wql: str) -> Vec<Row> fails { WmiError } {
+        let _ = ns
+        if wql.contains("Nope") {
+            fail WmiError.Hr { step: "Next", code: -2147217392 }
+        }
+        let rows: Vec<Row> = Vec.new()
+        let props: Vec<Prop> = Vec.new()
+        props.push(Prop { name: "Caption", cim: 8, value: Value.Text { v: "Fake OS" } })
+        props.push(Prop { name: "BuildNumber", cim: 8, value: Value.Text { v: "26100" } })
+        props.push(Prop { name: "Size", cim: 21, value: Value.Uint64 { v: 18446744073709551615 } })
+        props.push(Prop { name: "Free", cim: 19, value: Value.Int { v: 4294967295 } })
+        props.push(Prop { name: "Ok", cim: 11, value: Value.Bool { v: true } })
+        props.push(Prop { name: "Gone", cim: 8, value: Value.Null })
+        let ips: Vec<Value> = Vec.new()
+        ips.push(Value.Text { v: "10.0.0.2" })
+        ips.push(Value.Text { v: "fe80::1" })
+        props.push(Prop { name: "IPAddress", cim: 8200, value: Value.List { v: ips } })
+        rows.push(Row { props })
+        rows
+    }
+    fn call(ns: str, path: str, method: str) -> Row fails { WmiError } {
+        let _ = ns
+        let _ = path
+        let _ = method
+        let props: Vec<Prop> = Vec.new()
+        props.push(Prop { name: "ReturnValue", cim: 19, value: Value.Int { v: 0 } })
+        Row { props }
+    }
+}

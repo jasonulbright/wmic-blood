@@ -1,0 +1,137 @@
+namespace wmicport
+
+// Translated from wmic-compat tests/parser.rs. Same inputs, same expectations.
+
+fn parse_p(s: str) -> Command fails { ParseError } { parse_command(wide(s), false)? }
+fn parse_i(s: str) -> Command fails { ParseError } { parse_command(wide(s), true)? }
+
+fn code_of(s: str, interactive: bool) -> u32 {
+    try { parse_command(wide(s), interactive)?; 0 } catch { e => e.code }
+}
+
+fn alias_name(c: Command) -> str {
+    match c.target { .Alias { name: n } => to_text(n), .Path { name: n } => "path:${to_text(n)}", .Class { name: n } => "class:${to_text(n)}" }
+}
+
+fn props(c: Command) -> str {
+    let out = ""
+    let first = true
+    for p in c.properties {
+        if !first { out.push("|") }
+        first = false
+        out.push(to_text(p))
+    }
+    out
+}
+
+fn args(c: Command) -> str {
+    let out = ""
+    let first = true
+    for p in c.arguments {
+        if !first { out.push("|") }
+        first = false
+        out.push(to_text(p))
+    }
+    out
+}
+
+test "parser preserves wql quotes" {
+    let c = parse_p("\"C:\\Program Files\\wmic.exe\" os where \"Version like '10.%'\" get Caption,Version")?
+    assert to_text(c.selector ?? Vec.new()) == "Version like '10.%'"
+    assert alias_name(c.clone()) == "os"
+    assert props(c.clone()) == "Caption|Version"
+}
+
+test "parser preserves unpaired utf16" {
+    let input = wide("wmic.exe os where \"")
+    input.push(0xD800)
+    input.append_copy(wide("\" get Caption"))
+    let c = parse_command(input.clone(), false)?
+    let sel = c.selector ?? Vec.new()
+    assert sel.len() == 1
+    assert sel[0] == 0xD800
+    assert eq_wide(c.raw.clone(), input.clone())
+}
+
+test "parser distinguishes reset from omitted" {
+    let reset = parse_p("wmic.exe /namespace:\"\" os get Caption")?
+    let omitted = parse_p("wmic.exe os get Caption")?
+    assert reset.modifiers[0].value is .Reset
+    assert reset.modifiers[0].scope is .Global
+    assert omitted.modifiers.len() == 0
+}
+
+test "parser does not split quoted commas" {
+    let c = parse_p("wmic.exe process call create \"cmd /c echo a,b\",null,0")?
+    assert to_text(c.method ?? Vec.new()) == "create"
+    assert args(c.clone()) == "cmd /c echo a,b|null|0"
+}
+
+test "keyword case does not change data spelling" {
+    let c = parse_i("OS GeT cApTiOn,vErSiOn")?
+    assert c.verb is .Get
+    assert alias_name(c.clone()) == "OS"
+    assert props(c.clone()) == "cApTiOn|vErSiOn"
+}
+
+test "global path and format order remain intact" {
+    let c = parse_p("wmic.exe /output:\"C:\\some dir\\answer.txt\" os get Caption /format:csv /translate:NoComma")?
+    match c.modifiers[0].value.clone() {
+        .Value { v: v } => { assert to_text(v) == "C:\\some dir\\answer.txt" },
+        _ => { assert false },
+    }
+    assert c.modifiers[1].name == "format"
+    assert c.modifiers[2].name == "translate"
+    assert c.modifiers[1].scope is .VerbScope
+}
+
+test "direct object path keeps key quotes" {
+    let c = parse_p("wmic.exe path Win32_Process.Handle=\"123\" get Name")?
+    assert alias_name(c.clone()) == "path:Win32_Process.Handle=\"123\""
+}
+
+test "list view and default verb are distinct from help scope" {
+    let brief = parse_i("os list brief")?
+    assert brief.verb is .List
+    assert to_text(brief.view ?? Vec.new()) == "brief"
+    let alias_help = parse_i("os /?")?
+    let list_help = parse_i("os list /?")?
+    assert alias_help.help && list_help.help
+    assert !alias_help.verb_explicit
+    assert list_help.verb_explicit
+}
+
+test "method help does not become a method call" {
+    let h = parse_i("process call /?")?
+    assert h.help
+    assert h.verb is .Call
+    assert h.method is .None
+}
+
+test "context exit and interactive entry have no provider target" {
+    let c1 = parse_i("context")?
+    let c2 = parse_i("quit")?
+    let c3 = parse_i("exit")?
+    assert c1.verb is .Context && !c1.has_target
+    assert c2.verb is .Exit && !c2.has_target
+    assert c3.verb is .Exit && !c3.has_target
+    assert parse_p("wmic.exe")?.verb is .Interactive
+}
+
+test "unknown global switch has native status" {
+    assert code_of("wmic.exe /wmic_research_invalid:1 os get Caption", false) == 0xAC5D
+}
+
+test "errors carry native codes" {
+    assert code_of("os where", true) == 0xACAA
+    assert code_of("os get Caption,", true) == 0xACAC
+    assert code_of("os list brief extra", true) == 0xACB6
+    assert code_of("process call", true) == 0xABE2
+    assert code_of("os assoc junk", true) == 0xB3C3
+    assert code_of("context junk", true) == 0xBBF1
+}
+
+test "password value never lands in an error token" {
+    let e: u32 = try { parse_command(wide("wmic.exe /password:\"x os get Caption"), false)?; 0 } catch { e => if e.token is .None { 1u32 } else { 2u32 } }
+    assert e != 2u32
+}
