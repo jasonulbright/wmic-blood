@@ -6,7 +6,7 @@ fn p(name: str, v: Cim) -> Prop { Prop { name: wide(name), value: v.clone(), sys
 fn s(t: str) -> Cim { Cim.Str { s: wide(t) } }
 fn rec(props: Vec<Prop>) -> Rec { Rec { has_server: true, server: wide("DESKTOP-N4H9E7R"), props: props.clone() } }
 fn req_of(line: str) -> RReq {
-    let c = try { parse_command(wide(line), true)? } catch { _ => { return RReq { verb: Verb.Help, properties: Vec.new(), display: Vec.new(), has_view: false, modifiers: Vec.new() } } }
+    let c = try { parse_command(wide(line), true)? } catch { _ => { return RReq { verb: Verb.Help, properties: Vec.new(), display: Vec.new(), has_alias_format: false, alias_format: Vec.new(), has_view: false, modifiers: Vec.new() } } }
     req_from_command(c)
 }
 
@@ -33,8 +33,9 @@ fn same(name: str, got: str, want: str) -> str {
     if got == want { "" } else { "MISMATCH ${name}\n  got=[${got}]\n  want=[${want}]\n" }
 }
 
-/// `render <fixtures>`: renders the hand-built records and compares with the captured reference bytes.
-fn run_render(fixtures: str) -> str needs { std.sys.Fs } {
+/// `render <assets> <fixtures>`: renders the hand-built records and compares with the captured reference bytes.
+fn run_render(assets: str, fixtures: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let store = load_aliases(load_json("${assets}/aliases.json")?)
     let node = wide("DESKTOP-N4H9E7R")
     let report = ""
     let total: u64 = 0
@@ -79,5 +80,32 @@ fn run_render(fixtures: str) -> str needs { std.sys.Fs } {
     arr.push(s("one"))
     arr.push(s("two"))
     report.push(same("display-array", to_text(display_value(Cim.Arr { items: arr })), "{\"one\",\"two\"}"))
-    if report == "" { "render cases: all 24 comparisons match\n" } else { report }
+    // alias views and explicit formats, against Microsoft reference captures
+    let brief_props: Vec<Prop> = Vec.new()
+    brief_props.push(p("BuildNumber", s("26200")))
+    brief_props.push(p("Organization", s("")))
+    brief_props.push(p("RegisteredUser", s("testuser")))
+    brief_props.push(p("SerialNumber", s("00330-80000-00000-AA748")))
+    brief_props.push(p("SystemDirectory", s("C:\\WINDOWS\\system32")))
+    brief_props.push(p("Version", s("10.0.26200")))
+    let brief: Vec<Rec> = Vec.new()
+    brief.push(rec(brief_props))
+    let c1 = try { parse_command(wide("os list brief"), true)? } catch { _ => { return "parse failed\n" } }
+    let r1 = try { with_alias_view(req_from_command(c1.clone()), c1.clone(), store.defs[alias_find(store.clone(), wide("os")).to_u64()].clone())? } catch { _ => { return "view failed\n" } }
+    let o7 = render_objects(r1, brief, node.clone())
+    report.push(same("os-list-brief", o7.stdout.clone(), read_expected("${fixtures}/reference/os-list-brief.stdout.bin")))
+    let cv: Vec<Rec> = Vec.new()
+    let cv_props: Vec<Prop> = Vec.new()
+    cv_props.push(p("Caption", s("Microsoft Windows 11 Pro")))
+    cv_props.push(p("Version", s("10.0.26200")))
+    cv.push(rec(cv_props))
+    let o8 = render_objects(req_of("os get Caption,Version /format:list"), cv.clone(), node.clone())
+    report.push(same("os-get-list", o8.stdout.clone(), read_expected("${fixtures}/reference/os-get-list.stdout.bin")))
+    let o9 = render_objects(req_of("os get Caption,Version /format:csv"), cv.clone(), node.clone())
+    report.push(same("os-get-csv", o9.stdout.clone(), read_expected("${fixtures}/reference/os-get-csv.stdout.bin")))
+    // a view that the alias does not have
+    let c2 = try { parse_command(wide("os list nosuchview"), true)? } catch { _ => { return "parse failed\n" } }
+    let bad = try { with_alias_view(req_from_command(c2.clone()), c2.clone(), store.defs[alias_find(store.clone(), wide("os")).to_u64()].clone())?; "" } catch { e => "${e.code}:${e.message}" }
+    report.push(same("unknown-view", bad, "44211:Invalid format specified (or) format not applicable for this alias."))
+    if report == "" { "render cases: all 28 comparisons match\n" } else { report }
 }

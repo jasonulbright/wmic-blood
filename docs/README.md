@@ -18,5 +18,6 @@ Date: 2026-12-26. Question: translate adamgell/wmic (the Rust WMIC replacement) 
 | 10 | [Session layer result](10-session-layer-result.md) | Settings, CONTEXT, errors: all 1,036 provider-free cases byte-exact |
 | 11 | [Renderer result](11-renderer-result.md) | Table, list, csv, empty output, query errors: 24 of 24 comparisons exact |
 | 12 | [COM join result](12-com-join-result.md) | `wmic os get Caption` end to end in Blood over COM: 12 of 12 live checks exact |
+| 13 | [Alias formats result](13-alias-formats-result.md) | `list brief`, `list full`, `/format:list` over COM: 28 render and 20 live comparisons exact |
 
 Method for reports 01 to 06: five parallel readers over cloned copies of both repositories, then a synthesis. Reports 07 to 12 are measurements from builds and runs in this repository (see `../STATUS.md`).

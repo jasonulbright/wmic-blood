@@ -125,7 +125,11 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.I
         return
     }
     if mode == "render" {
-        std.sys.Stdio.write_out(run_render(arg(1)))?
+        let out = try { run_render(arg(1), arg(2))? } catch {
+            std.sys.IoError { .. } => "io error\n",
+            std.json.Bad { .. } => "json error\n",
+        }
+        std.sys.Stdio.write_out(out)?
         return
     }
     if mode == "session" {

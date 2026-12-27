@@ -11,14 +11,17 @@ pub struct Prop { name: Vec<u16>, value: Cim, system: bool }
 pub struct Rec { has_server: bool, server: Vec<u16>, props: Vec<Prop> }
 
 /// The part of a resolved request that the plain renderers read.
-pub struct RReq { verb: Verb, properties: Vec<Vec<u16>>, display: Vec<Vec<u16>>, has_view: bool, modifiers: Vec<Modifier> }
+pub struct Col { name: Vec<u16>, src: Vec<u16> }
+
+/// `alias_format` is the format kind of the alias view (`list` or `table`) when the alias has that view.
+pub struct RReq { verb: Verb, properties: Vec<Vec<u16>>, display: Vec<Col>, has_alias_format: bool, alias_format: Vec<u16>, has_view: bool, modifiers: Vec<Modifier> }
 
 pub struct MgmtError { code: u32, operation: Vec<u16>, message: Vec<u16> }
 
 pub struct Rendered { stdout: str, stderr: str, failed: bool, code: u32, message: str, unsupported: bool }
 
 pub fn req_from_command(c: Command) -> RReq {
-    RReq { verb: c.verb.clone(), properties: c.properties.clone(), display: Vec.new(), has_view: c.view is .Some(_), modifiers: c.modifiers.clone() }
+    RReq { verb: c.verb.clone(), properties: c.properties.clone(), display: Vec.new(), has_alias_format: false, alias_format: Vec.new(), has_view: c.view is .Some(_), modifiers: c.modifiers.clone() }
 }
 
 fn lower_w(v: Vec<u16>) -> Vec<u16> {
@@ -104,16 +107,16 @@ fn key_lt(a: Vec<u16>, b: Vec<u16>) -> bool {
     wide_lt(lower_w(a.clone()), lower_w(b.clone()))
 }
 
-fn all_columns(objects: Vec<Rec>) -> Vec<Vec<u16>> {
-    let cols: Vec<Vec<u16>> = Vec.new()
+fn all_columns(objects: Vec<Rec>) -> Vec<Col> {
+    let cols: Vec<Col> = Vec.new()
     if objects.len() > 0 {
-        for p in objects[0].props.clone() { if !p.system { cols.push(p.name.clone()) } }
+        for p in objects[0].props.clone() { if !p.system { cols.push(Col { name: p.name.clone(), src: p.name.clone() }) } }
     }
     cols
 }
 
-pub fn columns(req: RReq, objects: Vec<Rec>) -> Vec<Vec<u16>> {
-    let cols: Vec<Vec<u16>> = Vec.new()
+pub fn columns(req: RReq, objects: Vec<Rec>) -> Vec<Col> {
+    let cols: Vec<Col> = Vec.new()
     if req.verb is .Get {
         if req.properties.len() == 0 {
             cols = all_columns(objects.clone())
@@ -126,7 +129,7 @@ pub fn columns(req: RReq, objects: Vec<Rec>) -> Vec<Vec<u16>> {
                         if !found && eq_ic_w(p.name.clone(), name.clone()) { canonical = p.name.clone(); found = true }
                     }
                 }
-                cols.push(canonical)
+                cols.push(Col { name: canonical.clone(), src: canonical.clone() })
             }
         }
     } else if req.display.len() > 0 {
@@ -135,10 +138,10 @@ pub fn columns(req: RReq, objects: Vec<Rec>) -> Vec<Vec<u16>> {
         cols = all_columns(objects.clone())
     }
     // stable insertion sort by (system rank, lowercase name)
-    let sorted: Vec<Vec<u16>> = Vec.new()
+    let sorted: Vec<Col> = Vec.new()
     for c in cols {
         let pos = sorted.len()
-        while pos > 0 && key_lt(c.clone(), sorted[pos - 1].clone()) { pos -= 1 }
+        while pos > 0 && key_lt(c.name.clone(), sorted[pos - 1].name.clone()) { pos -= 1 }
         try { sorted.insert(pos, c.clone())? } catch { _ => {} }
     }
     sorted
@@ -156,12 +159,12 @@ fn without_breaks(v: Vec<u16>) -> Vec<u16> {
     out
 }
 
-fn table_text(objects: Vec<Rec>, cols: Vec<Vec<u16>>) -> Vec<u16> {
+fn table_text(objects: Vec<Rec>, cols: Vec<Col>) -> Vec<u16> {
     let rows: Vec<Vec<Vec<u16>>> = Vec.new()
     for r in objects.clone() {
         let row: Vec<Vec<u16>> = Vec.new()
         for c in cols.clone() {
-            let cell: Vec<u16> = match lookup(r.clone(), c.clone()) { .Some(v) => without_breaks(format_value(v.clone(), false)), .None => Vec.new() }
+            let cell: Vec<u16> = match lookup(r.clone(), c.src.clone()) { .Some(v) => without_breaks(format_value(v.clone(), false)), .None => Vec.new() }
             row.push(cell)
         }
         rows.push(row)
@@ -169,7 +172,7 @@ fn table_text(objects: Vec<Rec>, cols: Vec<Vec<u16>>) -> Vec<u16> {
     let widths: Vec<u64> = Vec.new()
     let i: u64 = 0
     while i < cols.len() {
-        let w = cell_width(cols[i].clone())
+        let w = cell_width(cols[i].name.clone())
         for row in rows.clone() { let cw = cell_width(row[i].clone()); if cw > w { w = cw } }
         widths.push(w + 2)
         i += 1
@@ -177,7 +180,9 @@ fn table_text(objects: Vec<Rec>, cols: Vec<Vec<u16>>) -> Vec<u16> {
     let out: Vec<u16> = Vec.new()
     let header = true
     let all_rows: Vec<Vec<Vec<u16>>> = Vec.new()
-    all_rows.push(cols.clone())
+    let header: Vec<Vec<u16>> = Vec.new()
+    for c in cols.clone() { header.push(c.name.clone()) }
+    all_rows.push(header)
     for row in rows { all_rows.push(row.clone()) }
     for row in all_rows {
         let j: u64 = 0
@@ -195,13 +200,13 @@ fn table_text(objects: Vec<Rec>, cols: Vec<Vec<u16>>) -> Vec<u16> {
     out
 }
 
-fn list_text(objects: Vec<Rec>, cols: Vec<Vec<u16>>) -> Vec<u16> {
+fn list_text(objects: Vec<Rec>, cols: Vec<Col>) -> Vec<u16> {
     let out = wide("\r\r\n\r\r\n")
     for r in objects {
         for c in cols.clone() {
-            out.append_copy(c.clone())
+            out.append_copy(c.name.clone())
             out.push(61)
-            match lookup(r.clone(), c.clone()) { .Some(v) => { out.append_copy(display_value(v.clone())) }, .None => {} }
+            match lookup(r.clone(), c.src.clone()) { .Some(v) => { out.append_copy(display_value(v.clone())) }, .None => {} }
             out.append_copy(nl())
         }
         out.append_copy(nl())
@@ -229,16 +234,16 @@ fn csv_value(v: Cim) -> Vec<u16> {
     }
 }
 
-fn csv_text(objects: Vec<Rec>, cols: Vec<Vec<u16>>, node: Vec<u16>) -> Vec<u16> {
+fn csv_text(objects: Vec<Rec>, cols: Vec<Col>, node: Vec<u16>) -> Vec<u16> {
     let out = nl()
     out.append_copy(wide("Node"))
-    for c in cols.clone() { out.push(44); out.append_copy(escape_text(c.clone())) }
+    for c in cols.clone() { out.push(44); out.append_copy(escape_text(c.name.clone())) }
     out.append_copy(nl())
     for r in objects {
         out.append_copy(escape_text(if r.has_server { r.server.clone() } else { node.clone() }))
         for c in cols.clone() {
             out.push(44)
-            match lookup(r.clone(), c.clone()) { .Some(v) => { out.append_copy(escape_text(csv_value(v.clone()))) }, .None => {} }
+            match lookup(r.clone(), c.src.clone()) { .Some(v) => { out.append_copy(escape_text(csv_value(v.clone()))) }, .None => {} }
         }
         out.append_copy(nl())
     }
@@ -269,8 +274,16 @@ fn is_format(f: Option<Vec<u16>>, name: str) -> bool {
     match f { .Some(v) => eq_ic(v.clone(), name), .None => false }
 }
 
+/// The explicit `/FORMAT`, else the alias view format when the command names a view.
+fn effective_format(req: RReq) -> Option<Vec<u16>> {
+    match explicit_format(req.clone()) {
+        .Some(f) => .Some(f.clone()),
+        .None => if req.has_view && req.has_alias_format { .Some(req.alias_format.clone()) } else { .None },
+    }
+}
+
 pub fn empty_output(req: RReq, has_error: bool) -> Rendered {
-    let format = explicit_format(req.clone())
+    let format = effective_format(req.clone())
     let value = has_modifier(req.clone(), "value") || is_format(format.clone(), "list") || is_format(format.clone(), "value") || is_format(format.clone(), "wmiclivalueformat")
     let out = if value { "\r\r\n\r\r\n\r\r\n" } else if is_format(format.clone(), "csv") { "\r\r\nNode,\r\r\n" } else if is_format(format.clone(), "mof") { "\r\r\n" } else { "\r\r\n\r\r\n" }
     ok(out, if has_error { "" } else { "No Instance(s) Available.\r\r\n" })
@@ -324,7 +337,7 @@ pub fn render_objects(req: RReq, objects: Vec<Rec>, node: Vec<u16>) -> Rendered 
     if objects.len() == 0 { return empty_output(req.clone(), false) }
     let cols = columns(req.clone(), objects.clone())
     let format = explicit_format(req.clone())
-    let list = has_modifier(req.clone(), "value") || is_format(format.clone(), "list")
+    let list = has_modifier(req.clone(), "value") || is_format(format.clone(), "list") || (req.has_view && req.has_alias_format && eq_ic(req.alias_format.clone(), "list"))
     if is_format(format.clone(), "csv") { return ok(to_text(csv_text(objects.clone(), cols.clone(), node.clone())), "") }
     if is_format(format.clone(), "mof") { return Rendered { stdout: "", stderr: "", failed: false, code: 0, message: "", unsupported: true } }
     match format.clone() {

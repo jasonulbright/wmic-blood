@@ -5,9 +5,9 @@ namespace wmicport
 
 pub struct AQual { name: str, first: Option<str> }
 
-pub struct AProp { name: str, quals: Vec<AQual> }
+pub struct AProp { name: str, derivation: str, quals: Vec<AQual> }
 
-pub struct AFormat { name: str, props: Vec<AProp> }
+pub struct AFormat { name: str, kind: str, props: Vec<AProp> }
 
 pub struct AParam { para_id: str, ty: Option<str>, quals: Vec<AQual> }
 
@@ -67,9 +67,9 @@ pub fn load_aliases(root: std.json.Value) -> AliasStore {
         for f in jlist(jget(a.clone(), "Formats")) {
             let props: Vec<AProp> = Vec.new()
             for p in jlist(jget(f.clone(), "Properties")) {
-                props.push(AProp { name: jstr_or(jget(p.clone(), "Name"), ""), quals: load_quals(jget(p.clone(), "Qualifiers")) })
+                props.push(AProp { name: jstr_or(jget(p.clone(), "Name"), ""), derivation: jstr_or(jget(p.clone(), "Derivation"), jstr_or(jget(p.clone(), "Name"), "")), quals: load_quals(jget(p.clone(), "Qualifiers")) })
             }
-            formats.push(AFormat { name: jstr_or(jget(f.clone(), "Name"), ""), props: props })
+            formats.push(AFormat { name: jstr_or(jget(f.clone(), "Name"), ""), kind: jstr_or(jget(f.clone(), "Format"), ""), props: props })
         }
         let verbs: Vec<AVerb> = Vec.new()
         for vb in jlist(jget(a.clone(), "Verbs")) {

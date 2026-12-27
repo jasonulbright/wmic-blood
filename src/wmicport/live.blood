@@ -62,6 +62,26 @@ fn joined(names: Vec<Vec<u16>>) -> str {
     out
 }
 
+/// Applies the alias view (`BRIEF`, `FULL` and others): its columns and its format kind.
+fn with_alias_view(req: RReq, c: Command, def: AliasDef) -> RReq fails { ParseError } {
+    let view: Vec<u16> = if c.view is .Some(_) { c.view ?? Vec.new() } else { wide("FULL") }
+    for f in def.formats.clone() {
+        if eq_cli_w(view.clone(), wide(f.name.clone())) {
+            let cols: Vec<Col> = Vec.new()
+            for p in f.props.clone() { cols.push(Col { name: wide(p.name.clone()), src: wide(p.derivation.clone()) }) }
+            let out = req.clone()
+            out.display = cols
+            out.has_alias_format = true
+            out.alias_format = wide(f.kind.clone())
+            return out
+        }
+    }
+    if c.verb is .List && c.view is .Some(_) && !c.help {
+        fail perr(0xACB3, "Invalid format specified (or) format not applicable for this alias.")
+    }
+    req.clone()
+}
+
 fn fail_out(code: u32, msg: str) -> Live { Live { status: code, out: "", err: "${msg}\r\r\n" } }
 
 /// `line` is the command after `wmic`. `computer` is the local node name.
@@ -74,13 +94,13 @@ pub fn run_live(assets: str, line: str, computer: str) -> Live needs { wmicport.
     let name: Vec<u16> = match c.target.clone() { .Alias { name: n } => n.clone(), _ => { return fail_out(0xB7D0, "Only alias targets are supported.") } }
     let at = alias_find(store.clone(), name.clone())
     if at < 0 { return Live { status: 0xAC67, out: "", err: "${to_text(name.clone())} - Alias not found.\r\r\n" } }
-    if !(c.verb is .Get) || c.help { return fail_out(0xB7D0, "Only GET queries are supported.") }
+    if !(c.verb is .Get || c.verb is .List) || c.help { return fail_out(0xB7D0, "Only GET and LIST queries are supported.") }
     let entry = jlist(aliases_json)[at.to_u64()].clone()
     let class = class_of(jstr_or(jget(entry, "Target"), ""))
     let wql = "SELECT ${if c.properties.len() == 0 { "*" } else { joined(c.properties.clone()) }} FROM ${class}"
     let selector: Vec<u16> = c.selector ?? Vec.new()
     if selector.len() > 0 { wql.push(" WHERE ${to_text(selector.clone())}") }
-    let req = req_from_command(c.clone())
+    let req = try { with_alias_view(req_from_command(c.clone()), c.clone(), store.defs[at.to_u64()].clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
     let node = wide(computer)
     let rows = try { Wmi.query(to_text(s.ns.clone()), wql)? } catch {
         WmiError.Hr { step, code } => {

@@ -15,7 +15,7 @@ try {
     & $exe session assets tests/fixtures switch-values interactive all | Select-Object -First 1
     & $exe session assets tests/fixtures rea-25 process oracle | Select-Object -First 1
     & $exe session assets tests/fixtures method-arguments process oracle | Select-Object -First 1
-    & $exe render tests/fixtures
+    & $exe render assets tests/fixtures
 } finally { Pop-Location }
 "live (needs WMI on this machine):"
 & pwsh -NoProfile -File "$PSScriptRoot\compare-live.ps1" -Exe $exe -Assets (Join-Path $ref 'assets')
