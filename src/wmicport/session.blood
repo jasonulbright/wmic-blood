@@ -8,10 +8,20 @@ pub struct Outcome { status: u32, out: str, err: str, needs_provider: bool }
 
 fn emit_err(text: str, status: u32) -> Outcome { Outcome { status: status, out: "", err: text.clone(), needs_provider: false } }
 
-/// Error text as `diagnostic::text` builds it: optional "token - ", the message, then CR CR LF.
+// English WMIC console best-fit substitutions apply only when displaying a token.
+fn diagnostic_token(token: Vec<u16>) -> str {
+    let text: Vec<u16> = Vec.new()
+    for u in token {
+        if u >= 0xFF01 && u <= 0xFF5E { text.push(u - 0xFEE0) }
+        else if u == 0xAD { text.push(45) }
+        else { text.push(u) }
+    }
+    to_text(text)
+}
+
 fn diag(message: str, has_token: bool, token: Vec<u16>) -> str {
     let out = ""
-    if has_token { out.push("${to_text(token.clone())} - ") }
+    if has_token { out.push("${diagnostic_token(token.clone())} - ") }
     out.push("${message}\r\r\n")
     out
 }

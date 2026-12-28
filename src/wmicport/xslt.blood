@@ -38,7 +38,8 @@ fn transform_local(xml: str, style: str, params: Vec<str>) -> Option<str> needs 
         let k = find_str(pair.clone(), "=")
         if hr < 0 || k == pair.len() { break }
         let key = bstr_new(sub(pair.clone(), 0, k))
-        let data = bstr_new(sub(pair.clone(), k + 1, pair.len()))
+        let value_text = sub(pair.clone(), k + 1, pair.len()).clone()
+        let data = bstr_new(value_text.split("=")[0].clone())
         let value = Variant { vt: 8, r1: 0, r2: 0, r3: 0, data, extra: 0 }
         hr = Vt.xsl_parameter(slot(proc, 18), proc, key, value, 0)
         Com.sys_free_string(data)

@@ -26,6 +26,25 @@ fn assoc_cells(r: Rec) -> Vec<str> {
     cells
 }
 
+fn assoc_columns(rows: Vec<Vec<str>>) -> u64 {
+    if rows.len() == 0 { return 0 }
+    rows[rows.len() - 1].len()
+}
+
+test "mixed association output follows the final schema" {
+    let rows: Vec<Vec<str>> = Vec.new()
+    assert assoc_columns(rows.clone()) == 0
+    let cells: Vec<str> = Vec.new()
+    cells.push("a")
+    rows.push(cells.clone())
+    cells.push("b")
+    cells.push("c")
+    rows.push(cells.clone())
+    assert assoc_columns(rows.clone()) == 3
+    rows.push(rows[0].clone())
+    assert assoc_columns(rows) == 1
+}
+
 fn path_row(text: str) -> Rec {
     let props: Vec<Prop> = Vec.new()
     props.push(Prop { name: wide("__PATH"), value: Cim.Str { s: wide(text) }, system: true })
@@ -78,13 +97,16 @@ fn run_assoc(c: Command, ns: str, original: Plan, computer: str) -> Live needs {
                 j += 1
             }
         }
+        // WMIC uses the final record's column count, retaining widths from earlier rows.
+        let columns = assoc_columns(all.clone())
         for cells in all {
             let line = ""
             let j: u64 = 0
             while j < cells.len() {
+                if j >= columns { break }
                 if j > 0 { line.push("  ") }
                 let cell = cells[j].clone()
-                if j + 1 < cells.len() { while cell.len() < widths[j] { cell.push(" ") } }
+                if (j + 1 < cells.len()) && (j + 1 < columns) { while cell.len() < widths[j] { cell.push(" ") } }
                 line.push(cell)
                 j += 1
             }

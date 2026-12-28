@@ -62,12 +62,25 @@ foreach ($c in $cases) {
     $r = Run $c[0]
     if ($r.Out -ceq $c[1] -and $r.Code -eq 0 -and $r.Err -eq '') { $pass++ } else { $fail++; "MISMATCH [$($c[0])] code=$($r.Code)"; "  got =" + ($r.Out -replace "`r", '\r' -replace "`n", '\n'); "  want=" + ($c[1] -replace "`r", '\r' -replace "`n", '\n') }
 }
-# os list full: stable properties only (free memory, clocks and counters change between two reads)
-$full = Run 'os list full'
-$volatile = 'FreePhysicalMemory', 'FreeVirtualMemory', 'FreeSpaceInPagingFiles', 'LocalDateTime', 'NumberOfProcesses', 'NumberOfUsers', 'SizeStoredInPagingFiles'
-$want = ViewOracle 'os' 'FULL'
-$strip = { param($t) ($t -split "`r`r`n" | Where-Object { $_ -and (($_ -split '=')[0] -notin $volatile) }) -join "`n" }
-if ($full.Code -eq 0 -and $full.Err -eq '' -and (& $strip $full.Out) -ceq (& $strip $want) -and $full.Out.StartsWith("$nl$nl")) { $pass++ } else { $fail++; "MISMATCH os list full"; "  got =" + ((& $strip $full.Out) -replace "`n",' | '); "  want=" + ((& $strip $want) -replace "`n",' | ') }
+# Project the declared properties, including any the local provider lacks.
+$schemaNames = (Get-CimClass Win32_OperatingSystem).CimClassProperties.Name
+$osViews = ($aliasData | Where-Object FriendlyName -eq 'OS').Formats
+foreach ($view in 'FULL','WRITEABLE') {
+    $fields = ($osViews | Where-Object Name -eq $view).Properties.Derivation
+    $missing = @($fields | Where-Object { $_ -and $_ -notin $schemaNames })
+    $result = Run "os list $view"
+    if ($missing.Count) {
+        $blank = if ($view -eq 'FULL') { "$nl$nl$nl" } else { "$nl$nl" }
+        $ok = $result.Code -eq 2147749911 -and $result.Err -ceq "Node - $node${nl}ERROR:${nl}Description = Invalid query$nl" -and $result.Out -ceq $blank
+    } else {
+        $stable = { param($text) ($text -split "`r`r`n" | Where-Object {
+            $_ -and ($_ -split '=')[0] -notin 'FreePhysicalMemory','FreeVirtualMemory','FreeSpaceInPagingFiles','LocalDateTime','NumberOfProcesses','NumberOfUsers','SizeStoredInPagingFiles'
+        }) -join "`n" }
+        $want = ViewOracle 'os' $view
+        $ok = $result.Code -eq 0 -and !$result.Err -and (& $stable $result.Out) -ceq (& $stable $want)
+    }
+    if ($ok) { $pass++ } else { $fail++; "MISMATCH os list $view code=$($result.Code)" }
+}
 # os list system: system properties built from CimClass and CimSystemProperties
 $cls = Get-CimClass Win32_OperatingSystem
 $chain = @(); $n = $cls.CimSuperClassName; while ($n) { $chain += $n; $n = (Get-CimClass $n).CimSuperClassName }
@@ -130,6 +143,10 @@ if ($ev.Code -eq 2147749896 -and $ev.Err -ceq "ERROR:${nl}Description = Invalid 
 
 # Behaviours taken from the real WMIC.exe (report 18): each is also checked by tools/diff-real-wmic.py where WMIC is installed.
 $realCases = @(
+  @{ L = 'ＯＳ get Caption'; Out = ''; Err = "OS - Alias not found.$nl"; Code = 44135 },
+  @{ L = 'class Win32_OperatingSystem get /format:rawxml'; OutLike = '*<CLASS NAME="Win32_OperatingSystem"*<METHOD *'; Err = ''; Code = 0 },
+  @{ L = 'class Win32_OperatingSystem get /format:table'; Out = "$nl$nl"; Err = ''; Code = 0 },
+  @{ L = 'alias OS where "FriendlyName=''CPU''" get FriendlyName'; Out = "$nl$nl"; Err = "Node - $node${nl}ERROR:${nl}Description = Invalid query$nl"; Code = 2147749911 },
   @{ L = '/role:root\WmicResearchMissingRole os get Caption'; Out = ''; Err = "ERROR:${nl}Description = Invalid namespace$nl"; Code = 2147749902 },
   @{ L = '/namespace:root\default os get Caption'; Code = 0; OutLike = 'Caption*Microsoft Windows*' },
   @{ L = 'path WmicCompatMissingClass get Name'; Out = ''; Err = "ERROR:${nl}Description = Not found$nl"; Code = 2147749890 },

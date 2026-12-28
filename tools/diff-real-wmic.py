@@ -1,20 +1,25 @@
 """Runs reference command lines through the installed WMIC.exe and through `wmicport.exe live`, and compares
 stdout, stderr and exit status. Read-only commands only: anything that changes state, reaches another node,
 waits for input or loops is skipped. Usage: python tools/diff-real-wmic.py [limit]"""
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import base64, json, glob, os, re, subprocess, sys, socket, collections
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 exe = os.path.join(root, 'out', 'wmicport.exe'); assets = os.path.join(root, '.ref', 'wmic', 'assets')
 real = r'C:\Windows\System32\wbem\WMIC.exe'; host = socket.gethostname().upper()
 skip = re.compile(r'\b(call|set|create|delete|assoc)\b|/node|/record|/append|/every|/repeat|/interactive|/user|/password|/authority|/privileges|/trace|/failfast|/output|/aggregate|/translate|/implevel|/authlevel|@|>|\|', re.I)
 cases = []
+invalid_formats = set()
 for f in sorted(glob.glob(os.path.join(root, '.ref', 'wmic', 'tests', 'fixtures', '*', 'capture.json'))):
     for c in json.load(open(f, encoding='utf-8'))['cases']:
         a = base64.b64decode(c['arguments_utf16_base64']).decode('utf-16') if c.get('arguments_utf16_base64') else ''
+        if c['exit_status'] == 44210:
+            invalid_formats.add(a)
         if a and not skip.search(a): cases.append((os.path.basename(os.path.dirname(f)), c['id'], a))
 # Read-only forms of call and assoc that the skip filter would drop.
 for a in ('process where ProcessId=0 call GetOwner', 'process where ProcessId=4294967295 call GetOwner', 'class Win32_Process call GetOwner',
           'os call WmicCompatMissingMethod', 'os assoc', 'os assoc /resultclass:Win32_ComputerSystem', 'bios assoc /resultclass:Win32_ComputerSystem',
-          'path Win32_OperatingSystem assoc /resultclass:Win32_ComputerSystem', 'environment where name="WmicBloodAbsent" delete', 'process where ProcessId=4294967295 call terminate'):
+          'path Win32_OperatingSystem assoc /resultclass:Win32_ComputerSystem', 'environment where "Name=\'WmicBloodAbsent\' AND Name<>\'WmicBloodAbsent\'" delete', 'process where ProcessId=4294967295 call terminate'):
     cases.append(('extra', 'extra-' + a[:30], a))
 seen = set(); uniq = []
 for s, i, a in cases:
@@ -26,30 +31,95 @@ def run(cmd, **k):
         return p.stdout, p.stderr, p.returncode & 0xFFFFFFFF
     except subprocess.TimeoutExpired:
         return b'TIMEOUT', b'', -1
-def norm(b): return re.sub(rb'STARTTIME="[^"]*"', b'STARTTIME="<t>"', b.replace(host.encode(), b'<h>').replace(host.lower().encode(), b'<h>'))
-# Differences that come from this machine or from the unsupported Microsoft package, not from the port.
-KNOWN = {
-  'seealso-bare': 'real queries the live Msft_CliAlias class, which has no provider on this host (Invalid query); the capture host used the built-in fallback',
-  'positional-and-where': 'same: no Msft_CliAlias provider on this host',
-  'os-list-default': 'same: list views need the CLI provider', 'os-full': 'same', 'os-writeable': 'same',
-  'boundary-1': 'console code-page best-fit conversion of full-width letters (not ported)',
-  'os-default': 'volatile OS counters and clock', 'os-get-default': 'volatile OS counters and clock'}
-# Real differences that are not explained yet. They stay visible in the tally.
-OPEN = {'extra-os assoc': 'multi-class association: the real tool cuts the first associated row at 651 characters when later rows are longer; cause not found'}
-tally = collections.Counter(); diffs = []
-for n, (s, i, a) in enumerate(uniq[:limit]):
-    ro, re_, rc = run('"%s" %s' % (real, a))
-    bo, be, bc = run([exe, 'live', assets, a, host])
-    ro, re_, bo, be = map(norm, (ro, re_, bo, be))
-    if ro == bo and re_ == be and rc == bc: tally['exact'] += 1
-    elif i in KNOWN: tally['known-environment'] += 1
-    elif i in OPEN: tally['open-unexplained'] += 1
-    elif rc == 44210 and b'Invalid XSL format' in re_: tally['real-lacks-xsl-file'] += 1
-    elif bc == 0xB7D0 or b'not supported' in be.lower(): tally['port-unsupported'] += 1
-    else:
-        tally['different'] += 1; diffs.append((s, i, a, (ro, re_, rc), (bo, be, bc)))
-print(dict(tally), 'of', min(limit, len(uniq)))
-out = os.path.join(root, '.ref', 'diff-real-wmic.local.json')
-json.dump([{'suite': s, 'id': i, 'args': a, 'real': [x.decode('latin1') if isinstance(x, bytes) else x for x in r], 'blood': [x.decode('latin1') if isinstance(x, bytes) else x for x in b]} for s, i, a, r, b in diffs], open(out, 'w'), indent=1)
-for s, i, a, r, b in diffs[:25]: print('DIFF', s, i, repr(a)[:90], '| real rc', r[2], 'blood rc', b[2])
-sys.exit(1 if tally['different'] else 0)
+def norm(data):
+    pattern = rb'(STARTTIME="(?:<SPAN STYLE="color:black">)?)\d\d-\d\d-\d{4}T\d\d:\d\d:\d\d'
+    return re.sub(pattern, rb'\1<t>', data, count=1)
+
+def stable_os(data):
+    # Only replace numeric values inside specific fixed-width columns.
+    parts = data.split(b'\r\r\n')
+    if len(parts) != 4 or parts[2:] != [b'', b'']:
+        return None
+    header, row = parts[:2]
+    fields = list(re.finditer(rb'\S+', header))
+    if not fields or len(header) != len(row):
+        return None
+    stable = bytearray(row)
+    for col, after in zip(fields, fields[1:]):
+        if col[0] not in (b'FreePhysicalMemory', b'FreeVirtualMemory', b'FreeSpaceInPagingFiles',
+                          b'LocalDateTime', b'NumberOfProcesses', b'NumberOfUsers', b'SizeStoredInPagingFiles'):
+            continue
+        span = slice(col.start(), after.start())
+        pattern = rb'\d{14}\.\d{6}[-+]\d{3} +' if col[0] == b'LocalDateTime' else rb'\d+ +'
+        if re.fullmatch(pattern, row[span]):
+            stable[span] = b' ' * len(row[span])
+    return header, stable
+
+def classify(a, r, b, mode):
+    if -1 in (r[2], b[2]):
+        return 'timeout'
+    if a in invalid_formats and r == b == (b'', b'Invalid XSL format (or) file name.\r\r\n', 44210):
+        return 'captured-rejection'
+    if mode == 'stylesheet' and r[2] == 44210 and b'Invalid XSL format' in r[1]:
+        return 'different'
+    if r == b:
+        return 'exact'
+    if r[1:] == b[1:]:
+        if norm(r[0]) == norm(b[0]):
+            return 'timestamp'
+        if mode == 'stylesheet' and a.lower().endswith('/format:xml'):
+            echo = a.encode() + b'.xsl<SPAN'
+            if norm(r[0]).replace(echo, a.encode() + b'<SPAN', 1) == norm(b[0]):
+                return 'xml-echo'
+        if a in ('os','os get') and stable_os(r[0]) is not None and stable_os(r[0]) == stable_os(b[0]):
+            return 'volatile'
+    if a == 'alias OS SeeAlso' and r == (b'\r\n\r\r\n\r\r\n\r\n',
+            f'Node - {host}\r\r\nERROR:\r\r\nDescription = Invalid query\r\r\n'.encode(), 0) and b == (
+            b'\r\n\r\n', b'Unexpected switch at this level.\r\r\n', 0):
+        return 'conflicting-capture'
+    if a.endswith(r'\script.xsl"') and r == (b'script-ok\r\r\n', b'', 0) and b == (
+            b'', b'Invalid XSL format (or) file name.\r\r\n', 44210):
+        return 'script-disabled'
+    if r[2] == 44210 and b'Invalid XSL format' in r[1] and not (xsl / 'mof.xsl').exists():
+        return 'missing-sheets'
+    return 'different'
+
+xsl = Path(root, '.ref', 'ms-xsl')
+fixtures = Path(root, '.ref', 'wmic', 'tests', 'fixtures', 'xsl')
+# Never contact the capture machine. Resolve the two test stylesheets locally.
+def localize(a):
+    return re.sub(r'\\\\mac\\[^"]+\\(parameters|script)\.xsl',
+                  lambda m: str(fixtures / (m[1] + '.xsl')), a, flags=re.I)
+
+def explicit(a):
+    def resolve(m):
+        name = m[2].lower().removesuffix('-sortby') + '.xsl'
+        return m[1] + name if (xsl / name).is_file() else m[0]
+    return re.sub(r'(/format:"?|,)(htable-sortby|htable|csv|mof|hform|xml)(?=["\s,:]|$)', resolve, a, flags=re.I)
+
+def compare(case):
+    s, i, original = case
+    a = localize(original)
+    if re.search(r'\bclass \w+ get$', a, re.I) and not (xsl / 'mof.xsl').exists():
+        return dict(suite=s, id=i, args=original, mode='direct', kind='missing-sheets', real=(b'', b'', None), blood=(b'', b'', None))
+    r = run('"%s" %s' % (real, a))
+    b = run([exe, 'live', assets, a, host, str(xsl)])
+    mode = 'local-fixture' if a != original else 'direct'
+    if a not in invalid_formats and r[2] == 44210 and b'Invalid XSL format' in r[1] and xsl.is_dir():
+        alternate = explicit(a)
+        if re.search(r'\bclass \w+ get$', a, re.I) and (xsl / 'mof.xsl').is_file():
+            alternate = a + ' /format:mof.xsl'
+        if alternate != a:
+            mode = 'stylesheet'
+            r = run('"%s" %s' % (real, alternate), cwd=xsl)
+    kind = classify(a, r, b, mode)
+    return dict(suite=s, id=i, args=original, mode=mode, kind=kind, real=r, blood=b)
+
+with ThreadPoolExecutor(max_workers=4) as pool:
+    results = list(pool.map(compare, uniq[:limit]))
+print(collections.Counter((d['mode'],d['kind']) for d in results), 'of', len(results))
+diffs = [d for d in results if d['kind'] not in ('exact','timestamp','xml-echo','captured-rejection')]
+out = Path(root, '.ref', 'diff-real-wmic.local.json')
+out.write_text(json.dumps(diffs, default=lambda v: v.decode('latin1'), indent=1))
+for d in diffs[:15]: print(d['kind'], d['suite'], d['id'], d['real'][2], d['blood'][2])
+sys.exit(int(any(d['kind'] in ('timeout','different') for d in diffs)))

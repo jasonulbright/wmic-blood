@@ -45,11 +45,11 @@ The Blood tests live under `src/wmicport/`. The reference-backed cases are run b
 
 ## Differential against the real WMIC
 
-`pwsh tools/test-all.ps1 -Real` runs 1,010 read-only command lines through Microsoft's `WMIC.exe` (the unsupported `wmic_dlc.zip` package, installed first) and through the port, and fails on unexplained differences. See [report 18](docs/18-real-wmic-differential.md).
+`pwsh tools/test-all.ps1 -Real` runs 1,010 read-only command lines through Microsoft's `WMIC.exe` (the unsupported `wmic_dlc.zip` package, installed first) and through the port, and fails on unexplained differences. See the [original baseline](docs/18-real-wmic-differential.md) and [current audit](docs/19-microsoft-parity.md). Stage five trusted Microsoft stylesheets with `pwsh tools/stage-ms-xsl.ps1 -Source <directory>` for format retries. The script leaves Windows unchanged. After staging, run `py -B tools/check-ms-captures.py` to check eight Microsoft captures independently of Rust.
 
 ## Parity audit
 
-Run `pwsh tools/test-all.ps1 -Audit` with Cargo and the Windows Python 3 launcher. The [latest audit report](docs/17-help-formats.md) describes the comparisons and known gaps. Live tests create and remove a temporary user variable and a loopback ping process. The audit also checks interactive decisions against a second temporary user variable. It does not flush DNS or change a live class.
+Run `pwsh tools/test-all.ps1 -Audit` with Cargo and the Windows Python 3 launcher. The [latest audit report](docs/19-microsoft-parity.md) describes the comparisons and known gaps. Live tests create and remove a temporary user variable and a loopback ping process. The audit also checks interactive decisions against a second temporary user variable. It does not flush DNS or change a live class.
 
 Use `/interactive:on` before a target to request confirmation. Class-level set and delete apply to the WMI schema. Use only a disposable class for write tests.
 

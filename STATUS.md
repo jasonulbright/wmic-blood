@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-27. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `133fe11`.
+Updated 2026-12-28. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `133fe11`.
 
 ## Results
 
@@ -16,9 +16,10 @@ Updated 2026-12-27. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `1
 | Verbs `call`, `set`, `create`, `delete` | 33 of 33 live comparisons (5 byte-exact against Microsoft captures, the rest read back through CIM) | [15](docs/15-verbs-result.md) |
 | Derived verbs, associations, typed arrays and floats, class writes and confirmation | 15 unit tests, 31 targeted Rust comparisons and 6 environment steps pass | [16](docs/16-live-parity.md) |
 | Class and path help, advanced formats | 40 of 40 schema help captures, 70 targeted Rust comparisons and 17 unit tests pass | [17](docs/17-help-formats.md) |
-| Differential against Microsoft's real `WMIC.exe` | 783 of 1,010 exact; 218 blocked by the package's missing XSL files; 8 known; 1 open (`os assoc`) | [18](docs/18-real-wmic-differential.md) |
+| Historical differential against Microsoft's real `WMIC.exe` | 783 of 1,010 exact; 218 blocked by the package's missing XSL files; 8 known; 1 open (`os assoc`) | [18](docs/18-real-wmic-differential.md) |
+| Microsoft audit with staged stylesheets | 968 of 1,010 byte matches including retries and expected errors, 40 clock, echo or counter differences, one capture conflict and one script restriction | [19](docs/19-microsoft-parity.md) |
 
-All 1,036 selected provider-free checks pass. The [latest audit](docs/17-help-formats.md) reports 1,182 exact capture matches, nine differences and 1,087 deferred cases. Of 672 live Rust reads, 669 matched exactly and three differed only in XML start time.
+All 1,036 selected provider-free checks pass. The [latest audit](docs/19-microsoft-parity.md) reports 1,186 exact capture matches, five differences and 1,087 deferred cases. All 672 Rust reads agree after accounting for XML start time. A separate targeted Rust association differs in padding. Microsoft WMIC is authoritative. Require native Windows evidence before dropping behavior based on the 26H2 troubleshooting package.
 
 ## Remaining work
 
@@ -29,4 +30,4 @@ All 1,036 selected provider-free checks pass. The [latest audit](docs/17-help-fo
 
 ## Run the checks
 
-Run `pwsh tools/test-all.ps1 -Audit` for the full comparison. See [README.md](README.md).
+Run `pwsh tools/test-all.ps1 -Audit -Real` for the full comparison. See [README.md](README.md).

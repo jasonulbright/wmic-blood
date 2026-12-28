@@ -477,11 +477,15 @@ fn put_instance_work(svc: u64, class: str, path: str, create: bool, schema: bool
     true
 }
 
-fn class_exists_work(svc: u64, class: str) -> bool needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+fn class_document_work(svc: u64, class: str, xml: bool) -> str needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
     let o = get_obj(svc, class)
     if o.hr < 0 { fail WmiError.Hr { step: "GetObject", code: o.hr } }
+    let doc = ""
+    if xml {
+        doc = try { instance_xml(o.obj, true)? } catch { e => { rel(o.obj); fail e } }
+    }
     rel(o.obj)
-    true
+    doc
 }
 
 fn delete_instance_work(svc: u64, path: str, schema: bool) -> bool needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
@@ -668,9 +672,9 @@ pub layer wmicport.Wmi.Com: wmicport.Wmi needs { wmicport.Com, wmicport.Vt, std.
         r
     }
 
-    fn class_exists(ns: str, class: str) -> bool fails { WmiError } {
+    fn class_document(ns: str, class: str, xml: bool) -> str fails { WmiError } {
         let service = connect(ns)?
-        let r = try { class_exists_work(Iface.raw(service), class)? } catch { e => { Iface.release(move service); fail e } }
+        let r = try { class_document_work(Iface.raw(service), class, xml)? } catch { e => { Iface.release(move service); fail e } }
         Iface.release(move service)
         r
     }

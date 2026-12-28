@@ -70,7 +70,7 @@ fn with_alias_view(req: RReq, c: Command, def: AliasDef) -> RReq fails { ParseEr
 fn fail_out(code: u32, msg: str) -> Live { Live { status: code, out: "", err: "${msg}\r\r\n" } }
 
 /// `line` is the command after `wmic`. `computer` is the local node name.
-pub fn run_live(assets: str, line: str, computer: str, help_only: bool) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: str) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
     let aliases_json = load_json("${assets}/aliases.json")?
     let store = load_aliases(aliases_json.clone())
     let c = try { parse_command(wide("wmic ${line}"), false)? } catch { e => { let o = emit_parse_error(e.clone()); return Live { status: o.status, out: o.out.clone(), err: o.err.clone() } } }
@@ -130,6 +130,15 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool) -> Live 
             if style == "" || style.lower().contains(":include") || style.lower().contains(":import") { return style_error() }
         }
     }
+    if c.target is .Class && c.verb is .Get && !has_modifier(req_from_command(c.clone()), "value") {
+        let fmt = to_text(explicit_format(req_from_command(c.clone())) ?? Vec.new()).lower()
+        if c.properties.len() > 0 { return fail_out(0xACBC, "Invalid GET Expression.") }
+        if fmt == "" || fmt == "mof" {
+            if sheets == "" || sheets.starts_with("\\\\") || sheets.starts_with("//") || sheets.contains("://") { return style_error() }
+            style = try { std.sys.Fs.read_text("${sheets}/mof.xsl")? } catch { _ => { return style_error() } }
+            if style == "" || style.lower().contains(":include") || style.lower().contains(":import") { return style_error() }
+        }
+    }
     let result = dispatch_live(c, aliases_json, store, computer, style, params, before)
     for table in after { result.out = translate_text(result.out.clone(), table.clone()) }
     result
@@ -163,7 +172,7 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
     match c.target.clone() {
         .Alias { name: name } => {
             let at = alias_find(store.clone(), name.clone())
-            if at < 0 { return Live { status: 0xAC67, out: "", err: "${to_text(name.clone())} - Alias not found.\r\r\n" } }
+            if at < 0 { return Live { status: 0xAC67, out: "", err: "${diagnostic_token(name.clone())} - Alias not found.\r\r\n" } }
             let ok = try { validate_method_arguments(store.clone(), c.clone())? } catch { e => { let o = emit_resolve_error(e.clone()); return Live { status: o.status, out: o.out, err: o.err } } }
             let entry = jlist(aliases_json.clone())[at.to_u64()].clone()
             if !c.verb_explicit && c.positionals.len() > 0 {
@@ -185,7 +194,10 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
                 let template = jstr_or(jget(entry.clone(), "PWhere"), "").trim()
                 if template == "" { return fail_out(0xABEA, "'PWhere' expression for the alias undefined.") }
                 let pos = to_text(c.positionals[0].clone())
-                if c.positionals.len() != 1 || plan.selector != "" { return fail_out(0x80041017, "Invalid query") }
+                if c.positionals.len() != 1 || plan.selector != "" {
+                    let o = render_error(req_from_command(c), MgmtError { code: 0x80041017, operation: wide("query"), message: wide("Invalid query") }, wide(computer))
+                    return Live { status: 0x80041017, out: o.stdout.clone(), err: o.stderr.clone() }
+                }
                 if pos.contains(".") && pos.contains("=") {
                     if pos.split(".")[0].lower() != plan.class.lower() { return fail_out(0x80041017, "Invalid query") }
                     plan.path = pos
@@ -216,9 +228,22 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
     if !plan.from_alias && c.positionals.len() != 0 { return fail_out(0x80041017, "Invalid query") }
     let ns = to_text(s.ns.clone())
     if !plan.from_alias && c.verb is .Get {
-        let found = try { Wmi.class_exists(ns.clone(), plan.class.clone())? } catch {
+        let key = to_text(explicit_format(req_from_command(c.clone())) ?? Vec.new()).lower()
+        let xml_class = plan.class_mode && (style != "" || key == "xml" || key == "rawxml")
+        let document = try { Wmi.class_document(ns.clone(), plan.class.clone(), xml_class)? } catch {
             WmiError.Hr { step, code } => { return Live { status: code.to_u32(), out: "", err: "ERROR:${NL}Description = ${status_msg(code.to_u32())}${NL}" } },
             _ => { return fail_out(0xACB2, "Class lookup failed.") },
+        }
+        if plan.class_mode {
+            if xml_class {
+                let records: Vec<Row> = Vec.new()
+                records.push(Row { props: Vec.new(), xml: document.clone(), embedded: Vec.new() })
+                let doc = command_xml(c, session, computer, start_time(), "", records, 0, "")
+                if style != "" { return apply_style(doc, style, params, 0, "") }
+                return Live { status: 0, out: xml_view(doc, key == "xml"), err: "" }
+            }
+            let output = empty_output(req_from_command(c), true)
+            return Live { status: 0, out: output.stdout.clone(), err: "" }
         }
     }
     if c.verb is .Assoc { return run_assoc(c.clone(), ns, plan.clone(), computer) }
@@ -238,7 +263,7 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
         req = try { with_alias_view(req.clone(), c.clone(), store.defs[plan.def_idx.to_u64()].clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
     }
     let projection = c.properties.clone()
-    if c.verb is .List && req.display.len() > 0 && (system_rank(req.display[0].src.clone()) < 10 || explicit_format(req.clone()) is .Some(_) || plan.class.lower() == "msft_clialias") {
+    if c.verb is .List && req.display.len() > 0 {
         for col in req.display.clone() { projection.push(col.src.clone()) }
     }
     let wql = "SELECT ${if projection.len() == 0 { "*" } else { joined(projection.clone()) }} FROM ${source}"
@@ -270,13 +295,6 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
         },
         WmiError.Bad { what } => { return fail_out(0xACB2, what.clone()) },
         WmiError.Input { code, what } => { return fail_out(code, what.clone()) },
-    }
-    if plan.class_mode && c.verb is .Get && (fmt == "list" || has_modifier(req.clone(), "value")) {
-        return Live { status: 0, out: "${NL}${NL}${NL}", err: "" }
-    }
-    if plan.class_mode && c.verb is .Get {
-        rows = Vec.new()
-        rows.push(Row { props: Vec.new(), xml: "", embedded: Vec.new() })
     }
     if before.len() > 0 || fmt == "csv" || fmt == "" || fmt == "table" || fmt == "list" {
         let i: u64 = 0

@@ -44,8 +44,8 @@ pub service wmicport.Wmi {
     /// Creates an instance of `class` (create) or updates the instance at `path` with the property values.
     fn put_instance(ns: str, class: str, path: str, create: bool, schema: bool, args: Vec<Arg>) -> bool fails { WmiError };
     fn delete_instance(ns: str, path: str, schema: bool) -> bool fails { WmiError };
-    /// True when `class` can be fetched; fails with the HRESULT when it cannot.
-    fn class_exists(ns: str, class: str) -> bool fails { WmiError };
+    /// Check class availability and optionally serialize the class as CIM XML.
+    fn class_document(ns: str, class: str, xml: bool) -> str fails { WmiError };
     /// The text WMI gives for an HRESULT.
     fn status_text(code: i32) -> str;
 }
@@ -184,10 +184,11 @@ pub layer wmicport.Wmi.Fake: wmicport.Wmi {
         let _ = args
         true
     }
-    fn class_exists(ns: str, class: str) -> bool fails { WmiError } {
+    fn class_document(ns: str, class: str, xml: bool) -> str fails { WmiError } {
         let _ = ns
         let _ = class
-        true
+        let _ = xml
+        ""
     }
     fn delete_instance(ns: str, path: str, schema: bool) -> bool fails { WmiError } {
         let _ = ns
