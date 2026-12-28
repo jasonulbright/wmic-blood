@@ -16,6 +16,7 @@ Updated 2026-12-27. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `1
 | Verbs `call`, `set`, `create`, `delete` | 33 of 33 live comparisons (5 byte-exact against Microsoft captures, the rest read back through CIM) | [15](docs/15-verbs-result.md) |
 | Derived verbs, associations, typed arrays and floats, class writes and confirmation | 15 unit tests, 31 targeted Rust comparisons and 6 environment steps pass | [16](docs/16-live-parity.md) |
 | Class and path help, advanced formats | 40 of 40 schema help captures, 70 targeted Rust comparisons and 17 unit tests pass | [17](docs/17-help-formats.md) |
+| Differential against Microsoft's real `WMIC.exe` | 783 of 1,010 exact; 218 blocked by the package's missing XSL files; 8 known; 1 open (`os assoc`) | [18](docs/18-real-wmic-differential.md) |
 
 All 1,036 selected provider-free checks pass. The [latest audit](docs/17-help-formats.md) reports 1,182 exact capture matches, nine differences and 1,087 deferred cases. Of 672 live Rust reads, 669 matched exactly and three differed only in XML start time.
 

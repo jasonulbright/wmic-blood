@@ -477,6 +477,13 @@ fn put_instance_work(svc: u64, class: str, path: str, create: bool, schema: bool
     true
 }
 
+fn class_exists_work(svc: u64, class: str) -> bool needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+    let o = get_obj(svc, class)
+    if o.hr < 0 { fail WmiError.Hr { step: "GetObject", code: o.hr } }
+    rel(o.obj)
+    true
+}
+
 fn delete_instance_work(svc: u64, path: str, schema: bool) -> bool needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
     let b = bstr_new(path)
     // DeleteClass takes the class name. DeleteInstance takes the object path.
@@ -657,6 +664,13 @@ pub layer wmicport.Wmi.Com: wmicport.Wmi needs { wmicport.Com, wmicport.Vt, std.
     fn delete_instance(ns: str, path: str, schema: bool) -> bool fails { WmiError } {
         let service = connect(ns)?
         let r = try { delete_instance_work(Iface.raw(service), path, schema)? } catch { e => { Iface.release(move service); fail e } }
+        Iface.release(move service)
+        r
+    }
+
+    fn class_exists(ns: str, class: str) -> bool fails { WmiError } {
+        let service = connect(ns)?
+        let r = try { class_exists_work(Iface.raw(service), class)? } catch { e => { Iface.release(move service); fail e } }
         Iface.release(move service)
         r
     }

@@ -73,12 +73,17 @@ fn fail_out(code: u32, msg: str) -> Live { Live { status: code, out: "", err: "$
 pub fn run_live(assets: str, line: str, computer: str, help_only: bool) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
     let aliases_json = load_json("${assets}/aliases.json")?
     let store = load_aliases(aliases_json.clone())
-    let c = try { parse_command(wide("wmic ${line}"), false)? } catch { e => { return fail_out(e.code, e.message.clone()) } }
+    let c = try { parse_command(wide("wmic ${line}"), false)? } catch { e => { let o = emit_parse_error(e.clone()); return Live { status: o.status, out: o.out.clone(), err: o.err.clone() } } }
     if c.help {
         let m = Messages { v: load_json("${assets}/help-en-US.json")? }
         return live_help(c, m, store)
     }
     if help_only { return fail_out(0xABE5, "Help switch required.") }
+    if !c.has_target || c.verb is .Context || c.verb is .Exit {
+        let msgs = Messages { v: load_json("${assets}/help-en-US.json")? }
+        let o = run_command(wide("wmic ${line}"), false, store.clone(), msgs, default_settings(), wide(computer))
+        if !o.needs_provider { return Live { status: o.status, out: o.out.clone(), err: o.err.clone() } }
+    }
     if !(c.verb is .Get || c.verb is .List) { return dispatch_live(c, aliases_json, store, computer, "", Vec.new(), Vec.new()) }
     let style = ""
     let params: Vec<str> = Vec.new()
@@ -130,9 +135,13 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool) -> Live 
     result
 }
 
-fn dispatch_live(c: Command, aliases_json: std.json.Value, store: AliasStore, computer: str, style: str, params: Vec<str>, before: Vec<str>) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Stdio } {
+fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, computer: str, style: str, params: Vec<str>, before: Vec<str>) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Stdio } {
+    let c = c0.clone()
     let s = try { settings_for_command(default_settings(), c.clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
     let session = s.clone()
+    if s.explicit_role && !eq_ic(s.role.clone(), "root\\cli") {
+        return Live { status: 0x8004100E, out: "", err: "ERROR:${NL}Description = Invalid namespace${NL}" }
+    }
     if !c.has_target { return fail_out(0xAC67, "A target alias is required.") }
     for m in c.modifiers.clone() {
         if m.scope is .VerbScope {
@@ -145,17 +154,33 @@ fn dispatch_live(c: Command, aliases_json: std.json.Value, store: AliasStore, co
     if s.explicit_nodes { return fail_out(0xB7D0, "Explicit nodes are not supported.") }
     let supported = c.verb is .Assoc || c.verb is .Get || c.verb is .List || c.verb is .Call || c.verb is .Set || c.verb is .Create || c.verb is .Delete
     if !supported || c.help { return fail_out(0xB7D0, "This verb is not supported.") }
-    let plan = Plan { class: "", class_mode: false, has_path: false, path: "", selector: to_text(c.selector ?? Vec.new()), from_alias: false, def_idx: -1 }
+    match c.target.clone() {
+        .Alias { name: _ } => {},
+        _ => { if c.verb is .List && c.verb_explicit { return fail_out(0xABE7, "LIST verb is allowed only with <alias> name.") } },
+    }
+    if c.verb is .List && !c.verb_explicit { c.verb = Verb.Get }
+    let plan = Plan { class: "", class_mode: false, has_path: false, path: "", selector: if c.selector is .Some(_) { let w = to_text(c.selector ?? Vec.new()); if w == "" { " " } else { w } } else { "" }, from_alias: false, def_idx: -1 }
     match c.target.clone() {
         .Alias { name: name } => {
             let at = alias_find(store.clone(), name.clone())
             if at < 0 { return Live { status: 0xAC67, out: "", err: "${to_text(name.clone())} - Alias not found.\r\r\n" } }
             let ok = try { validate_method_arguments(store.clone(), c.clone())? } catch { e => { let o = emit_resolve_error(e.clone()); return Live { status: o.status, out: o.out, err: o.err } } }
             let entry = jlist(aliases_json.clone())[at.to_u64()].clone()
-            plan.class = class_of(jstr_or(jget(entry.clone(), "Target"), ""))
-            if !s.explicit_namespace {
-                s.ns = wide(jstr_or(jget(jget(entry.clone(), "Connection"), "NameSpace"), to_text(s.ns.clone())))
+            if !c.verb_explicit && c.positionals.len() > 0 {
+                let last = c.positionals[c.positionals.len() - 1].clone()
+                for v in store.defs[at.to_u64()].verbs.clone() {
+                    if eq_cli(last.clone(), v.name.clone()) {
+                        let rest: Vec<Vec<u16>> = Vec.new()
+                        let k: u64 = 0
+                        while k + 1 < c.positionals.len() { rest.push(c.positionals[k].clone()); k += 1 }
+                        c.positionals = rest
+                        c.method = Option.Some(last.clone())
+                        c.verb = Verb.Call
+                    }
+                }
             }
+            plan.class = class_of(jstr_or(jget(entry.clone(), "Target"), ""))
+            s.ns = wide(jstr_or(jget(jget(entry.clone(), "Connection"), "NameSpace"), to_text(s.ns.clone())))
             if c.positionals.len() > 0 {
                 let template = jstr_or(jget(entry.clone(), "PWhere"), "").trim()
                 if template == "" { return fail_out(0xABEA, "'PWhere' expression for the alias undefined.") }
@@ -190,6 +215,12 @@ fn dispatch_live(c: Command, aliases_json: std.json.Value, store: AliasStore, co
     if plan.has_path && plan.selector != "" { return fail_out(0x80041017, "Invalid query") }
     if !plan.from_alias && c.positionals.len() != 0 { return fail_out(0x80041017, "Invalid query") }
     let ns = to_text(s.ns.clone())
+    if !plan.from_alias && c.verb is .Get {
+        let found = try { Wmi.class_exists(ns.clone(), plan.class.clone())? } catch {
+            WmiError.Hr { step, code } => { return Live { status: code.to_u32(), out: "", err: "ERROR:${NL}Description = ${status_msg(code.to_u32())}${NL}" } },
+            _ => { return fail_out(0xACB2, "Class lookup failed.") },
+        }
+    }
     if c.verb is .Assoc { return run_assoc(c.clone(), ns, plan.clone(), computer) }
     if c.verb is .Call && plan.def_idx >= 0 {
         let requested = c.method.clone() ?? Vec.new()
@@ -207,7 +238,7 @@ fn dispatch_live(c: Command, aliases_json: std.json.Value, store: AliasStore, co
         req = try { with_alias_view(req.clone(), c.clone(), store.defs[plan.def_idx.to_u64()].clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
     }
     let projection = c.properties.clone()
-    if c.verb is .List && req.display.len() > 0 && (system_rank(req.display[0].src.clone()) < 10 || explicit_format(req.clone()) is .Some(_)) {
+    if c.verb is .List && req.display.len() > 0 && (system_rank(req.display[0].src.clone()) < 10 || explicit_format(req.clone()) is .Some(_) || plan.class.lower() == "msft_clialias") {
         for col in req.display.clone() { projection.push(col.src.clone()) }
     }
     let wql = "SELECT ${if projection.len() == 0 { "*" } else { joined(projection.clone()) }} FROM ${source}"
@@ -239,6 +270,13 @@ fn dispatch_live(c: Command, aliases_json: std.json.Value, store: AliasStore, co
         },
         WmiError.Bad { what } => { return fail_out(0xACB2, what.clone()) },
         WmiError.Input { code, what } => { return fail_out(code, what.clone()) },
+    }
+    if plan.class_mode && c.verb is .Get && (fmt == "list" || has_modifier(req.clone(), "value")) {
+        return Live { status: 0, out: "${NL}${NL}${NL}", err: "" }
+    }
+    if plan.class_mode && c.verb is .Get {
+        rows = Vec.new()
+        rows.push(Row { props: Vec.new(), xml: "", embedded: Vec.new() })
     }
     if before.len() > 0 || fmt == "csv" || fmt == "" || fmt == "table" || fmt == "list" {
         let i: u64 = 0
@@ -273,6 +311,11 @@ fn dispatch_live(c: Command, aliases_json: std.json.Value, store: AliasStore, co
         if rows.len() > 0 {
             for p in rows[0].props.clone() { req.properties.push(wide(p.name.clone())) }
         }
+    }
+    if system && c.verb is .List && rows.len() > 0 && req.display.len() > 0 {
+        let cols: Vec<Col> = Vec.new()
+        for p in rows[0].props.clone() { cols.push(Col { name: wide(p.name.clone()), src: wide(p.name.clone()) }) }
+        req.display = cols
     }
     let o = render_objects(req, to_recs(rows), node)
     if o.unsupported { return fail_out(0xB7D0, "Output format is not supported.") }

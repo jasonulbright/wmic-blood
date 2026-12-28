@@ -18,17 +18,12 @@ fn assoc_query(path: str, c: Command, schema: bool) -> str {
     q
 }
 
-fn assoc_line(r: Rec) -> str {
+fn assoc_cells(r: Rec) -> Vec<str> {
     let cols: Vec<Col> = Vec.new()
     for p in r.props.clone() { cols.push(Col { name: p.name.clone(), src: p.name.clone() }) }
-    let text = ""
-    let first = true
-    for col in sort_columns(cols) {
-        if !first { text.push("  ") }
-        first = false
-        text.push(to_text(format_value(lookup(r.clone(), col.src.clone()) ?? Cim.Null, false)))
-    }
-    text
+    let cells: Vec<str> = Vec.new()
+    for col in sort_columns(cols) { cells.push(to_text(format_value(lookup(r.clone(), col.src.clone()) ?? Cim.Null, false))) }
+    cells
 }
 
 fn path_row(text: str) -> Rec {
@@ -71,7 +66,30 @@ fn run_assoc(c: Command, ns: str, original: Plan, computer: str) -> Live needs {
         let q = assoc_query(path.clone(), c.clone(), plan.class_mode)
         let found = try { Wmi.query(ns, q, 0)? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
         if found.len() == 0 { err.push("${path} - No Associator(s) Available.\r\r\n") }
-        for r in to_recs(found) { rows.push(path_row(assoc_line(r.clone()))) }
+        let all: Vec<Vec<str>> = Vec.new()
+        for r in to_recs(found) { all.push(assoc_cells(r.clone())) }
+        // The real WMIC aligns each column across the records of one group; the source path counts for the first.
+        let widths: Vec<u64> = Vec.new()
+        for cells in all.clone() {
+            let j: u64 = 0
+            while j < cells.len() {
+                if j >= widths.len() { widths.push(if j == 0 { path.len() } else { 0 }) }
+                if cells[j].len() > widths[j] { widths[j] = cells[j].len() }
+                j += 1
+            }
+        }
+        for cells in all {
+            let line = ""
+            let j: u64 = 0
+            while j < cells.len() {
+                if j > 0 { line.push("  ") }
+                let cell = cells[j].clone()
+                if j + 1 < cells.len() { while cell.len() < widths[j] { cell.push(" ") } }
+                line.push(cell)
+                j += 1
+            }
+            rows.push(path_row(line))
+        }
     }
     let cols: Vec<Col> = Vec.new()
     cols.push(Col { name: wide("__PATH"), src: wide("__PATH") })

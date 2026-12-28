@@ -1,6 +1,6 @@
 # Builds the executable and runs every check. Prints one line per suite.
 # Needs: Blood toolchain (tools\blood.ps1), Visual Studio C++ tools, and .ref\wmic (tools\fetch-reference.ps1).
-param([switch]$Audit)
+param([switch]$Audit, [switch]$Real)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'out\wmicport.exe'
@@ -38,4 +38,10 @@ if ($Audit) {
         & py -B "$PSScriptRoot\$script"
         if ($LASTEXITCODE -ne 0) { throw "$script failed" }
     }
+}
+if ($Real) {
+    # Needs Microsoft's wmic_dlc package installed (see docs/18-real-wmic-differential.md). Unexplained differences fail the run.
+    if (-not (Test-Path 'C:\Windows\System32\wbem\WMIC.exe')) { throw 'WMIC.exe is not installed; see docs/18-real-wmic-differential.md' }
+    & py -B "$PSScriptRoot\diff-real-wmic.py"
+    if ($LASTEXITCODE -ne 0) { throw 'Differential against the real WMIC found unexplained differences' }
 }

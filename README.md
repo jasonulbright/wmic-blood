@@ -43,6 +43,10 @@ tools/   build, test, fetch and compare scripts
 
 The Blood tests live under `src/wmicport/`. The reference-backed cases are run by the `help`, `session` and `render` modes of the executable. The live check is `tools/compare-live.ps1`.
 
+## Differential against the real WMIC
+
+`pwsh tools/test-all.ps1 -Real` runs 1,010 read-only command lines through Microsoft's `WMIC.exe` (the unsupported `wmic_dlc.zip` package, installed first) and through the port, and fails on unexplained differences. See [report 18](docs/18-real-wmic-differential.md).
+
 ## Parity audit
 
 Run `pwsh tools/test-all.ps1 -Audit` with Cargo and the Windows Python 3 launcher. The [latest audit report](docs/17-help-formats.md) describes the comparisons and known gaps. Live tests create and remove a temporary user variable and a loopback ping process. The audit also checks interactive decisions against a second temporary user variable. It does not flush DNS or change a live class.

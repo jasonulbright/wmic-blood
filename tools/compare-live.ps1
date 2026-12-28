@@ -127,6 +127,23 @@ if ($procId -gt 0) {
 }
 $ev = Run 'environment create name=1'
 if ($ev.Code -eq 2147749896 -and $ev.Err -ceq "ERROR:${nl}Description = Invalid parameter$nl") { $pass++ } else { $fail++; "MISMATCH create with missing properties: code=$($ev.Code) err=[$($ev.Err -replace "`r",'\r')]" }
+
+# Behaviours taken from the real WMIC.exe (report 18): each is also checked by tools/diff-real-wmic.py where WMIC is installed.
+$realCases = @(
+  @{ L = '/role:root\WmicResearchMissingRole os get Caption'; Out = ''; Err = "ERROR:${nl}Description = Invalid namespace$nl"; Code = 2147749902 },
+  @{ L = '/namespace:root\default os get Caption'; Code = 0; OutLike = 'Caption*Microsoft Windows*' },
+  @{ L = 'path WmicCompatMissingClass get Name'; Out = ''; Err = "ERROR:${nl}Description = Not found$nl"; Code = 2147749890 },
+  @{ L = 'class Win32_OperatingSystem list brief'; Out = ''; Err = "LIST verb is allowed only with <alias> name.$nl"; Code = 44007 },
+  @{ L = 'class Win32_OperatingSystem get /value'; Out = "$nl$nl$nl"; Err = ''; Code = 0 },
+  @{ L = 'os where "" get Caption'; Err = "Node - $node${nl}ERROR:${nl}Description = Invalid query$nl"; Code = 2147749911 },
+  @{ L = 'os where get Caption'; Out = ''; Err = "Caption - Invalid alias verb.$nl"; Code = 44029 },
+  @{ L = 'quit'; Out = ''; Err = ''; Code = 0 }
+)
+foreach ($k in $realCases) {
+    $r = Run $k.L
+    $ok = ($r.Code -eq $k.Code) -and (-not $k.ContainsKey('Out') -or $r.Out -ceq $k.Out) -and (-not $k.ContainsKey('Err') -or $r.Err -ceq $k.Err) -and (-not $k.ContainsKey('OutLike') -or $r.Out -like $k.OutLike)
+    if ($ok) { $pass++ } else { $fail++; "MISMATCH real-wmic behaviour: $($k.L) code=$($r.Code) out=[$($r.Out -replace "`r",'\r')] err=[$($r.Err -replace "`r",'\r')]" }
+}
 $ns = Run 'os get Caption'
 "live comparison: pass=$pass fail=$fail"
 
