@@ -1,3 +1,4 @@
 out/
 .ref/
 *.local.log
+tools/wmic_dlc.zip

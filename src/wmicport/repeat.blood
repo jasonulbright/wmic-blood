@@ -1,0 +1,56 @@
+namespace wmicport
+
+pub struct Schedule { seconds: u64, count: u64 }
+
+// Numeric switches use a decimal 32-bit conversion after width folding.
+// A leading sign belongs inside quotes. A trailing space is significant.
+fn switch_number(raw: Vec<u16>) -> Option<u64> {
+    let input = unquote(raw.clone())
+    if input.len() == 0 && raw.len() > 0 { return .Some(0) }
+    let i: u64 = 0
+    while i < input.len() && is_space(fold(input[i])) { i += 1 }
+    let negative = i < input.len() && fold(input[i]) == 45
+    if negative || (i < input.len() && fold(input[i]) == 43) {
+        if raw[0] != 34 { return .None }
+        i += 1
+    }
+    if i == input.len() { return .None }
+    let n: u64 = 0
+    while i < input.len() {
+        let c = fold(input[i])
+        if c < 48 || c > 57 { return .None }
+        n = (n * 10 + c.to_u64() - 48) % 4294967296
+        i += 1
+    }
+    if negative && n != 0 { n = 4294967296 - n }
+    .Some(n)
+}
+
+fn schedule(c: Command) -> Schedule fails { ParseError } {
+    let out = Schedule { seconds: 0, count: 1 }
+    let follows = false
+    for m in c.modifiers {
+        if m.name == "repeat" {
+            if !follows { fail perr(45222, "HINT: /REPEAT should always follow /EVERY switch.") }
+            if m.prefix == 45 { fail perr(44005, "Invalid command.") }
+            if !m.has_raw { fail perr(44006, "Invalid REPEAT switch.") }
+            out.count = switch_number(m.raw_value.clone()) ?? 0
+            if out.count == 0 { fail perr(44008, "Invalid REPEAT count.") }
+        }
+        follows = m.name == "every"
+        if follows {
+            if !m.has_raw { fail perr(44505, "Invalid EVERY switch.") }
+            let n = switch_number(m.raw_value.clone())
+            if n is .None { fail perr(44206, "Invalid interval value specified with /EVERY switch.") }
+            out.seconds = n ?? 0
+        }
+    }
+    out
+}
+
+test "repeat numeric conversion checks padding, width and signed wrapping" {
+    assert (switch_number(wide("\"-4294967294\"")) ?? 0) == 2
+    assert (switch_number(wide("\" ２\"")) ?? 0) == 2
+    assert switch_number(wide("\"2 \"")) is .None
+    assert switch_number(wide("-1")) is .None
+}

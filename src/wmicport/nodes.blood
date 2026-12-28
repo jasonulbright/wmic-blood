@@ -1,0 +1,73 @@
+namespace wmicport
+
+// Read only the requested local file. Never interpret entries as more filenames.
+fn node_text(data: [u8]) -> str {
+    if data.len() >= 2 && data[0] == 255 && data[1] == 254 {
+        let units: Vec<u16> = Vec.new()
+        let i: u64 = 2
+        while i + 1 < data.len() {
+            units.push(data[i].to_u16() + data[i + 1].to_u16() * 256)
+            i += 2
+        }
+        if i != data.len() { return "" }
+        return to_text(units)
+    }
+    let start: u64 = 0
+    if data.len() >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { start = 3 }
+    try { std.bytes.to_str(data[start..data.len()])? } catch { _ => "" }
+}
+
+fn node_file(path: str) -> str needs { std.sys.Fs } {
+    if path == "" || path.replace("/", "\\").starts_with("\\\\") || path.contains("://") { return "" }
+    let data = try { std.sys.Fs.read(path)? } catch { _ => { return "" } }
+    let out = ""
+    for line in node_text(data).split("\n") {
+        let part = line.trim()
+        if part == "" { continue }
+        if part.starts_with("@") { return "" }
+        if out != "" { out.push(",") }
+        out.push(part)
+    }
+    out
+}
+
+fn resolve_node_files(c0: Command) -> Command needs { std.sys.Fs } {
+    let c = c0.clone()
+    let i: u64 = 0
+    while i < c.modifiers.len() {
+        let m = c.modifiers[i].clone()
+        if m.name == "node" && m.scope is .Global {
+            match m.value.clone() {
+                .Value { v } => {
+                    if v.len() > 1 && v[0] == 64 {
+                        let entries = node_file(to_text(strip_quotes(v.slice(1, v.len()))))
+                        if entries != "" { c.modifiers[i].value = SwitchValue.Value { v: wide(entries) } }
+                    }
+                },
+                _ => {},
+            }
+        }
+        i += 1
+    }
+    c
+}
+
+fn query_local_nodes(ns: str, wql: str, mode: u32, count: u64, impersonation: u32) -> Vec<Row> needs { wmicport.Wmi } fails { WmiError } {
+    let rows = Wmi.query(ns, wql, mode, impersonation)?
+    let i: u64 = 1
+    while i < count {
+        for r in Wmi.query(ns, wql, mode, impersonation)? { rows.push(r.clone()) }
+        i += 1
+    }
+    rows
+}
+
+test "decode node list bytes and reject partial UTF16" {
+    let data = std.bytes.Bytes.new()
+    data.push_u16_le(0xFEFF)
+    data.push_u16_le(46)
+    assert node_text(data) == "."
+    data.push_byte(10)
+    assert node_text(data) == ""
+    assert node_text(std.bytes.of_str("LOCALHOST")) == "LOCALHOST"
+}

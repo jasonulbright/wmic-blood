@@ -1,6 +1,6 @@
 namespace wmicport
 
-// Port of wmic-compat src/session/settings.rs, nodes.rs (no @file lists) and the CONTEXT text of presentation.rs.
+// Port of wmic-compat src/session/settings.rs, nodes.rs (live node files are expanded by nodes.blood) and the CONTEXT text of presentation.rs.
 
 pub struct Settings {
     output: Vec<u16>,
@@ -21,6 +21,7 @@ pub struct Settings {
     user: Vec<u16>,
     has_authority: bool,
     authority: Vec<u16>,
+    warm: bool,
     trace: bool,
     failfast: bool,
     failfast_timeout_ms: u32,
@@ -37,7 +38,7 @@ pub fn default_settings() -> Settings {
         explicit_namespace: false, explicit_role: false, explicit_nodes: false,
         locale: wide("ms_409"), authentication: 6, impersonation: 3, privileges: true,
         has_user: false, user: Vec.new(), has_authority: false, authority: Vec.new(),
-        trace: false, failfast: false, failfast_timeout_ms: 5000, aggregate: true, interactive: false,
+        warm: false, trace: false, failfast: false, failfast_timeout_ms: 5000, aggregate: true, interactive: false,
     }
 }
 

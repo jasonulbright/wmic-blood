@@ -1,0 +1,188 @@
+namespace wmicport
+
+@derive(Copy)
+@repr(C)
+pub struct ClockFields { year: u16, month: u16, weekday: u16, day: u16, hour: u16, minute: u16, second: u16, ms: u16 }
+
+fn two(n: u16) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+fn start_time() -> str needs { wmicport.Com } {
+    let t = ClockFields { year: 0, month: 0, weekday: 0, day: 0, hour: 0, minute: 0, second: 0, ms: 0 }
+    Com.local_time(mut t)
+    "${two(t.month)}-${two(t.day)}-${t.year}T${two(t.hour)}:${two(t.minute)}:${two(t.second)}"
+}
+
+/// CIM DTD 2.0 retains provider metadata that is absent from the plain VARIANT values.
+fn instance_xml(obj: u64, exclude: bool) -> str needs { wmicport.Com, wmicport.Vt, std.Unsafe } fails { WmiError } {
+    let cls = Guid { d1: 0x8d1c559d, d2: 0x84f0, d3: 0x4bb3, d4: [0xa7,0xd5,0x56,0xa7,0x43,0x5a,0x9b,0xa6] }
+    let iid = Guid { d1: 0xbfbf883a, d2: 0xcad7, d3: 0x11d3, d4: [0xa1,0x1b,0,0x10,0x5a,0x1f,0x51,0x5a] }
+    let cc = Guid { d1: 0x674b6698, d2: 0xee92, d3: 0x11d0, d4: [0xad,0x71,0,0xc0,0x4f,0xd8,0xfd,0xff] }
+    let ci = Guid { d1: 0x44aca674, d2: 0xe8fc, d3: 0x11d0, d4: [0xa0,0x7c,0,0xc0,0x4f,0xb6,0x88,0x20] }
+    let ctx: u64 = 0
+    let writer: u64 = 0
+    let text: u64 = 0
+    chk("WbemContext", Com.co_create_instance(cc, 0, 1, ci, mut ctx))?
+    let v = Variant { vt: 11, r1: 0, r2: 0, r3: 0, data: if exclude { 65535 } else { 0 }, extra: 0 }
+    let hr = Vt.ctx_set(slot(ctx, 8), ctx, wwide("ExcludeSystemProperties"), 0, mut v)
+    if hr >= 0 { hr = Com.co_create_instance(cls, 0, 1, iid, mut writer) }
+    if hr >= 0 { hr = Vt.xml_text(slot(writer, 3), writer, 0, obj, 1, ctx, mut text) }
+    rel(writer)
+    rel(ctx)
+    chk("CIM XML", hr)?
+    let result = bstr_text(text)
+    Com.sys_free_string(text)
+    result
+}
+
+fn escaped_text(text: str) -> str { to_text(escape_text(wide(text))) }
+
+fn element(key: str, value: str) -> str { "<${key}>${escaped_text(value)}</${key}>" }
+
+fn context_xml(s: Settings) -> str {
+    let imp = ["DEFAULT", "ANONYMOUS", "IDENTIFY", "IMPERSONATE", "DELEGATE"]
+    let auth = ["DEFAULT", "NONE", "CONNECT", "CALL", "PKT", "PKTINTEGRITY", "PKTPRIVACY"]
+    let out = "<CONTEXT>"
+    out.push(element("NAMESPACE", to_text(s.ns.clone())))
+    out.push(element("ROLE", to_text(s.role.clone())))
+    out.push(element("IMPLEVEL", imp[if s.impersonation > 4 { 4 } else { s.impersonation.to_u64() }].clone()))
+    out.push(element("AUTHLEVEL", auth[if s.authentication > 6 { 6 } else { s.authentication.to_u64() }].clone()))
+    out.push(element("LOCALE", to_text(s.locale.clone())))
+    out.push(element("PRIVILEGES", if s.privileges { "ENABLE" } else { "DISABLE" }))
+    out.push(element("TRACE", on_off(s.trace)))
+    out.push(element("RECORD", or_na(s.has_record, s.record.clone())))
+    out.push(element("INTERACTIVE", on_off(s.interactive)))
+    out.push(element("FAILFAST", on_off(s.failfast)))
+    out.push(element("OUTPUT", to_text(s.output.clone())))
+    out.push(element("APPEND", to_text(s.append.clone())))
+    out.push(element("USER", or_na(s.has_user, s.user.clone())))
+    out.push(element("AGGREGATE", on_off(s.aggregate)))
+    out.push("</CONTEXT>")
+    out
+}
+
+fn command_xml(c: Command, s: Settings, computer: str, stamp: str, components: str, rows: Vec<Row>, code: u32, error: str) -> str {
+    let node = escaped_text(computer)
+    let out = "<COMMAND SEQUENCENUM=\"1\" ISSUEDFROM=\"${node}\" STARTTIME=\"${stamp}\" EVERYCOUNT=\"0\"><REQUEST>"
+    let start = find_u16(c.raw.clone(), 32)
+    let line = if contains_password(c.raw.clone()) || start < 0 { "" } else { to_text(c.raw.slice(start.to_u64(), c.raw.len())) }
+    out.push(element("COMMANDLINE", line))
+    out.push("<COMMANDLINECOMPONENTS><NODELIST><NODE>${node}</NODE></NODELIST>${components}</COMMANDLINECOMPONENTS>")
+    out.push(context_xml(s))
+    out.push("</REQUEST><RESULTS NODE=\"${node}\">")
+    if rows.len() > 0 {
+        out.push("<CIM>")
+        for r in rows { out.push(r.xml.clone()) }
+        out.push("</CIM>")
+    } else {
+        out.push("<ERROR>")
+        if code != 0 { out.push(element("HRESULT", "0x${hex32(code)}")) }
+        out.push(element("DESCRIPTION", if code == 0 { "No Instance(s) Available.${NL}" } else { "${error}${NL}" }))
+        if code != 0 { out.push(element("FACILITYCODE", "WMI")) }
+        out.push("</ERROR>")
+    }
+    out.push("</RESULTS></COMMAND>")
+    out
+}
+
+fn color_attributes(tag: str) -> str {
+    let fields = tag.split("\"")
+    let out = ""
+    let i: u64 = 1
+    while i < fields.len() {
+        let key = fields[i - 1].split_whitespace()
+        if key.len() > 0 {
+            if i > 1 { out.push(NL) }
+            out.push("<SPAN STYLE=\"color:navy\">${key[key.len() - 1]}\"<SPAN STYLE=\"color:black\">${fields[i]}</SPAN>\"</SPAN>")
+        }
+        i += 2
+    }
+    out
+}
+
+/// Only consumes the compact CIM fragment from WMI and the escaped local command envelope.
+fn xml_view(doc: str, colored: bool) -> str {
+    let parts = doc.split("<")
+    let out = ""
+    if colored { out.push("<DIV STYLE=\"font-family:Courier; font-size:10pt; margin-bottom:2em\">${NL}") }
+    let i: u64 = 1
+    while i < parts.len() {
+        let chunk = parts[i].clone()
+        let end = find_str(chunk.clone(), ">")
+        if end == chunk.len() { return "" }
+        let tag = sub(chunk.clone(), 0, end).clone()
+        if tag.contains("  ") { tag = join(tag.split_whitespace(), " ") }
+        let short = tag.ends_with("/")
+        if short { tag = sub(tag.clone(), 0, tag.len() - 1).clone() }
+        let text = sub(chunk.clone(), end + 1, chunk.len())
+        let closing = tag.starts_with("/")
+        let child = i + 1 < parts.len() && !parts[i + 1].starts_with("/")
+        let name = tag.split_whitespace()[0].clone()
+        if !colored {
+            out.push("<${tag}>")
+            if short { out.push("</${name}>${NL}") }
+            else if closing || (child && tag.contains(" ")) { out.push(NL) }
+        } else if closing {
+            out.push("<SPAN STYLE=\"color:gray\">&lt;${name}&gt;</SPAN>${NL}</DIV>${NL}")
+        } else {
+            let attrs = color_attributes(tag)
+            if short || (!child && text == "") {
+                out.push("<DIV STYLE=\"margin-left:1em; color:gray\">${NL}        &lt;${name}&gt;${attrs}/&gt;${NL}     </DIV>${NL}")
+                if !short { i += 1 }
+            } else {
+                out.push("<DIV STYLE=\"margin-left:1em\">${NL}<SPAN STYLE=\"color:gray\">&lt;${name}${attrs}&gt;</SPAN>")
+            }
+        }
+        out.push(text)
+        i += 1
+    }
+    if colored { out.push("</DIV>${NL}") }
+    out.push(NL)
+    out
+}
+
+fn list_components(c: Command, req: RReq, plan: Plan, ns: str, entry: std.json.Value, fmt: str) -> str needs { wmicport.Com } {
+    let alias = match c.target.clone() { .Alias { name } => to_text(name.clone()), _ => "" }
+    let out = element("FRIENDLYNAME", alias)
+    out.push(element("TARGET", jstr_or(jget(entry.clone(), "Target"), "")))
+    out.push(element("ALIASTARGET", plan.class.clone()))
+    out.push(element("PWHERE", jstr_or(jget(entry.clone(), "PWhere"), "")))
+    out.push(element("NAMESPACE", ns))
+    out.push(element("DESCRIPTION", jstr_or(jget(entry.clone(), "Description"), "")))
+    let names: Vec<str> = Vec.new()
+    let src: Vec<str> = Vec.new()
+    for col in req.display.clone() { names.push(to_text(col.name.clone())) }
+    let props = ""
+    for k in sorted_idx(names.clone()) {
+        let source = to_text(req.display[k].src.clone())
+        src.push(source.clone())
+        props.push("<PROPERTY>")
+        props.push(element("NAME", names[k].clone()))
+        props.push(element("DERIVATION", source))
+        props.push("</PROPERTY>")
+    }
+    let fields = join(src, ", ")
+    let query = "SELECT ${fields} FROM ${plan.class}"
+    if plan.selector != "" { query.push(" WHERE ${plan.selector}") }
+    out.push(element("RESULTANTQUERY", query))
+    let root = windows_root()
+    out.push("<FORMATS><FORMAT>")
+    out.push(element("NAME", "${root}\\system32\\wbem\\\\${fmt}.xsl"))
+    out.push("</FORMAT></FORMATS><PROPERTIES>${props}</PROPERTIES>")
+    out
+}
+
+fn windows_root() -> str needs { wmicport.Com } {
+    let buf: [u16; 260] = [0; 260]
+    let size = Com.windows_dir(mut buf, 260)
+    let units: Vec<u16> = Vec.new()
+    let i: u64 = 0
+    while i < size.to_u64() && i < 260 { units.push(buf[i]); i += 1 }
+    to_text(units)
+}
+
+test "WMI empty tags and escaped text" {
+    let raw = xml_view("<R><ITEM NAME=\"x\"/><V>a&amp;b</V></R>", false)
+    assert raw == "<R><ITEM NAME=\"x\"></ITEM>${NL}<V>a&amp;b</V>${NL}</R>${NL}${NL}"
+    assert element("V", "<a & b>") == "<V>&lt;a &amp; b&gt;</V>"
+    assert xml_view("<R><V></V></R>", true).contains("&lt;V&gt;/&gt;")
+}

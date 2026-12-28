@@ -1,0 +1,67 @@
+namespace wmicport
+
+fn array_type(ty: u32) -> u16 {
+    if ty == 2 || ty == 16 || ty == 103 { 2 }
+    else if ty == 3 || ty == 18 || ty == 19 { 3 }
+    else if ty == 4 || ty == 5 || ty == 11 || ty == 17 { ty.to_u16() }
+    else if ty == 8 || ty == 20 || ty == 21 || ty == 101 || ty == 102 { 8 }
+    else { 0 }
+}
+
+/// SafeArrayPutElement copies strings. Pass the BSTR itself and the address for numbers.
+fn array_variant(ty: u32, t: str) -> VOut needs { wmicport.Com } {
+    let vt = array_type(ty)
+    if vt == 0 || !t.starts_with("{") || !t.ends_with("}") { return bad_variant() }
+    let parts = split_commas(wide(t[1..t.len() - 1]), false)
+    let psa = Com.sa_create(vt, 0, parts.len().to_u32())
+    if psa == 0 { return bad_variant() }
+    let i: i32 = 0
+    for part in parts {
+        let raw = to_text(part.clone()).trim()
+        let item = scalar_variant(ty, raw)
+        if !item.ok && raw.lower() != "null" {
+            let _ = Com.sa_destroy(psa)
+            return bad_variant()
+        }
+        let v = item.v
+        let data: u64 = if raw.lower() == "null" { 0 } else { v.data }
+        let hr = if vt == 8 { Com.sa_put_ptr(psa, mut i, data) } else { Com.sa_put(psa, mut i, mut data) }
+        let _ = Com.variant_clear(mut v)
+        if hr < 0 { let _ = Com.sa_destroy(psa); return bad_variant() }
+        i += 1
+    }
+    VOut { ok: true, v: Variant { vt: vt | 0x2000, r1: 0, r2: 0, r3: 0, data: psa, extra: 0 } }
+}
+
+test "real and array VARIANT conversion" {
+    provide { std.Unsafe } {
+        provide { wmicport.Com } {
+            assert make_variant(4, "1.25").v.data == 0x3FA00000
+            assert make_variant(5, "-2.5e0").v.data == 0xC004000000000000
+            assert !make_variant(4, "bad").ok
+            assert !make_variant(0x2011, "{1,256}").ok
+            assert !make_variant(0x2003, "1,2").ok
+            for ty in [2u32, 3, 4, 5, 11, 16, 17, 18, 19, 20, 21, 101, 102, 103] {
+                let raw = if ty == 11 { "{TRUE,FALSE}" } else { "{1,2}" }
+                let cim = 0x2000 | ty
+                let a = make_variant(cim, raw)
+                assert a.ok
+                let v = a.v
+                let items = try { array_values(v.data, v.vt & 0xFFF, cim & 0xFFF)? } catch { _ => Vec.new() }
+                let _ = Com.variant_clear(mut v)
+                assert items.len() == 2
+                if ty == 4 || ty == 5 {
+                    match items[1].clone() { .Real(n) => { assert n == 2.0 }, _ => { assert false } }
+                }
+            }
+            for input in ["{}", "{\"a,b\",\"c\"}"] {
+                let a = make_variant(0x2008, input)
+                assert a.ok
+                let v = a.v
+                let text = try { render_value(variant_value(v, 0x2008)?) } catch { _ => "failed" }
+                let _ = Com.variant_clear(mut v)
+                assert text == input
+            }
+        }
+    }
+}

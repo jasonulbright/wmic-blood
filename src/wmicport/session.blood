@@ -8,10 +8,20 @@ pub struct Outcome { status: u32, out: str, err: str, needs_provider: bool }
 
 fn emit_err(text: str, status: u32) -> Outcome { Outcome { status: status, out: "", err: text.clone(), needs_provider: false } }
 
-/// Error text as `diagnostic::text` builds it: optional "token - ", the message, then CR CR LF.
+// English WMIC console best-fit substitutions apply only when displaying a token.
+fn diagnostic_token(token: Vec<u16>) -> str {
+    let text: Vec<u16> = Vec.new()
+    for u in token {
+        if u >= 0xFF01 && u <= 0xFF5E { text.push(u - 0xFEE0) }
+        else if u == 0xAD { text.push(45) }
+        else { text.push(u) }
+    }
+    to_text(text)
+}
+
 fn diag(message: str, has_token: bool, token: Vec<u16>) -> str {
     let out = ""
-    if has_token { out.push("${to_text(token.clone())} - ") }
+    if has_token { out.push("${diagnostic_token(token.clone())} - ") }
     out.push("${message}\r\r\n")
     out
 }
@@ -115,29 +125,39 @@ pub fn run_command(raw: Vec<u16>, interactive: bool, store: AliasStore, msgs: Me
     let settings = try { settings_for_command(base.clone(), parsed.clone())? } catch { e => { return emit_parse_error(e.clone()) } }
     settings = dedupe_nodes(settings, local.clone())
     if parsed.verb is .Context && !parsed.help {
-        return Outcome { status: 0, out: context_text(settings.clone(), local.clone()), err: "", needs_provider: false }
+        let prompt = if settings.has_user && !has_mod(parsed.clone(), "password") { "Enter the password :" } else { "" }
+        return Outcome { status: 0, out: context_text(settings.clone(), local.clone()), err: prompt, needs_provider: false }
     }
     let ok = try { validate_method_arguments(store.clone(), parsed.clone())? } catch { e => { return emit_resolve_error(e.clone()) } }
+    let trace = ""
+    if settings.trace && parsed.has_target {
+        match parsed.target.clone() {
+            .Alias { name: name } => { trace = alias_trace(settings.clone(), name.clone(), store.clone()) },
+            _ => {},
+        }
+    }
     if parsed.help {
         if parsed.has_target {
             match parsed.target.clone() {
                 .Alias { name: name } => {
                     if alias_find(store.clone(), name.clone()) < 0 {
-                        return emit_resolve_error(perr_tok(0xAC67, "Alias not found.", name.clone()))
+                        trace.push(diag("Alias not found.", true, name.clone()))
+                        return emit_err(trace, 0xAC67)
                     }
                 },
                 _ => {},
             }
         }
-        let text = try { render_help(parsed.clone(), store.clone(), msgs.clone())? } catch { e => { return emit_err("${to_text(wide(e.message.clone()))}\r\r\n", e.code) } }
-        return Outcome { status: 0, out: text, err: "", needs_provider: false }
+        let text = try { render_help(parsed.clone(), store.clone(), msgs.clone())? } catch { e => { return emit_resolve_error(e.clone()) } }
+        return Outcome { status: 0, out: text, err: trace, needs_provider: false }
     }
     if parsed.verb is .Exit || parsed.verb is .Interactive { return none }
     if parsed.has_target {
         match parsed.target.clone() {
             .Alias { name: name } => {
                 if alias_find(store.clone(), name.clone()) < 0 {
-                    return emit_resolve_error(perr_tok(0xAC67, "Alias not found.", name.clone()))
+                    trace.push(diag("Alias not found.", true, name.clone()))
+                    return emit_err(trace, 0xAC67)
                 }
             },
             _ => {},

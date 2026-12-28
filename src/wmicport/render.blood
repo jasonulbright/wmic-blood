@@ -1,8 +1,7 @@
 namespace wmicport
 
 // Port of the plain renderers of wmic-compat src/render: table, list (/value), csv, the empty-result
-// text, the query-failure diagnostic and display_value. XSL transforms, MOF, associations, methods and
-// write operations are not ported. Real32 and Real64 values arrive here as already formatted text.
+// text, the query-failure diagnostic and display_value. Real values arrive as formatted text.
 
 pub enum Cim { Null, Str { s: Vec<u16> }, Bool { b: bool }, Num { text: str }, Char { u: u16 }, Arr { items: Vec<Cim> } }
 
@@ -129,7 +128,9 @@ pub fn columns(req: RReq, objects: Vec<Rec>) -> Vec<Col> {
                         if !found && eq_ic_w(p.name.clone(), name.clone()) { canonical = p.name.clone(); found = true }
                     }
                 }
-                cols.push(Col { name: canonical.clone(), src: canonical.clone() })
+                let duplicate = false
+                for col in cols.clone() { if eq_ic_w(col.name.clone(), canonical.clone()) { duplicate = true } }
+                if !duplicate { cols.push(Col { name: canonical.clone(), src: canonical.clone() }) }
             }
         }
     } else if req.display.len() > 0 {
@@ -137,6 +138,10 @@ pub fn columns(req: RReq, objects: Vec<Rec>) -> Vec<Col> {
     } else {
         cols = all_columns(objects.clone())
     }
+    sort_columns(cols)
+}
+
+fn sort_columns(cols: Vec<Col>) -> Vec<Col> {
     // stable insertion sort by (system rank, lowercase name)
     let sorted: Vec<Col> = Vec.new()
     for c in cols {
@@ -223,7 +228,7 @@ fn csv_value(v: Cim) -> Vec<u16> {
             let out = wide("{")
             let i: u64 = 0
             while i < items.len() {
-                if i > 0 { out.push(44) }
+                if i > 0 { out.push(59) }
                 out.append_copy(csv_value(items[i].clone()))
                 i += 1
             }
@@ -263,7 +268,19 @@ fn explicit_format(req: RReq) -> Option<Vec<u16>> {
     while i > 0 {
         let m = req.modifiers[i - 1].clone()
         if m.name == "format" {
-            match m.value.clone() { .Value { v: v } => { return .Some(v.clone()) }, _ => {} }
+            match m.value.clone() {
+                .Value { v: v } => {
+                    for alias in ["texttable", "texttablewsys", "wmiclitableformat", "wmiclitableformatnosys"] {
+                        if eq_cli(v.clone(), alias.clone()) { return .Some(wide("table")) }
+                    }
+                    for alias in ["value", "wmiclivalueformat", "textvaluelist"] {
+                        if eq_cli(v.clone(), alias.clone()) { return .Some(wide("list")) }
+                    }
+                    if eq_cli(v.clone(), "wmiclimofformat") { return .Some(wide("mof")) }
+                    return .Some(v.clone())
+                },
+                _ => {},
+            }
         }
         i -= 1
     }
@@ -349,4 +366,65 @@ pub fn render_objects(req: RReq, objects: Vec<Rec>, node: Vec<u16>) -> Rendered 
         .None => {},
     }
     ok(to_text(if list { list_text(objects.clone(), cols.clone()) } else { table_text(objects.clone(), cols.clone()) }), "")
+}
+
+/// The text formats enumerate descendants. CSV takes headers from the first subtree and values from its root.
+fn embedded_text(rows: Vec<Row>, node: str, csv: bool, list: bool, system: bool) -> str {
+    let flat: Vec<Rec> = Vec.new()
+    let headers: Vec<Vec<u16>> = Vec.new()
+    let csv_names: Vec<str> = Vec.new()
+    let cols: Vec<Col> = Vec.new()
+    let out = ""
+    let first = true
+    for row in rows {
+        let groups: Vec<Vec<WProp>> = Vec.new()
+        groups.push(visible_props(row.clone(), system))
+        for embedded in row.embedded.clone() { groups.push(embedded.clone()) }
+        let parent = true
+        for group in groups {
+            let props: Vec<Prop> = Vec.new()
+            let names: Vec<Col> = Vec.new()
+            for p in group {
+                let key = wide(p.name.clone())
+                names.push(Col { name: key.clone(), src: key.clone() })
+                props.push(Prop { name: key, value: to_cim(p.value.clone()), system: false })
+            }
+            let rec = Rec { props, server: Vec.new(), has_server: false }
+            let ordered = sort_columns(names)
+            if first {
+                for col in ordered.clone() {
+                    if parent { headers.push(col.name.clone()) }
+                    if csv { csv_names.push(to_text(col.name.clone())) }
+                }
+            }
+            if csv && parent { out.push("${NL}${node},") }
+            if list { out.push(NL) }
+            let cells: Vec<Prop> = Vec.new()
+            cols = Vec.new()
+            let i: u64 = 0
+            for col in ordered {
+                let v = lookup(rec.clone(), col.src.clone()) ?? Cim.Null
+                let key = wide("${i}")
+                let title = if i < headers.len() { headers[i].clone() } else { Vec.new() }
+                cols.push(Col { name: title, src: key.clone() })
+                cells.push(Prop { name: key, value: v.clone(), system: false })
+                if csv {
+                    if parent {
+                        if i > 0 { out.push(",") }
+                        out.push(to_text(escape_text(csv_value(v.clone()))))
+                    }
+                } else if list {
+                    out.push("${to_text(col.name.clone())}=${to_text(display_value(v.clone()))}${NL}")
+                }
+                i += 1
+            }
+            if list { out.push(NL) }
+            flat.push(Rec { props: cells, has_server: false, server: Vec.new() })
+            parent = false
+        }
+        first = false
+    }
+    if csv { return "${NL}Node,${join(csv_names, ",")}${out}${NL}" }
+    if list { return "${NL}${out}${NL}${NL}" }
+    to_text(table_text(flat, cols))
 }

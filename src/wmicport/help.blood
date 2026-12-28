@@ -258,7 +258,6 @@ fn list_help(a: AliasDef, c: Command, m: Messages) -> str {
 }
 
 fn write_help(a: Option<AliasDef>, verb_is_create: bool, m: Messages) -> str {
-    let out = ""
     let props: Vec<AProp> = Vec.new()
     match a {
         .Some(def) => {
@@ -272,6 +271,11 @@ fn write_help(a: Option<AliasDef>, verb_is_create: bool, m: Messages) -> str {
         },
         .None => {},
     }
+    write_properties(props, verb_is_create, m)
+}
+
+fn write_properties(props: Vec<AProp>, verb_is_create: bool, m: Messages) -> str {
+    let out = ""
     let header = if verb_is_create { msg(m, "create_header") } else { msg(m, "set_header") }
     if props.len() == 0 {
         out.push(sub(header, 0, find_str(header.clone(), "The following")))

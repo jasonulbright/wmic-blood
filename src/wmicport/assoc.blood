@@ -1,0 +1,135 @@
+namespace wmicport
+
+fn assoc_query(path: str, c: Command, schema: bool) -> str {
+    let q = "ASSOCIATORS OF {"
+    q.push(path)
+    q.push("}")
+    let sep = " WHERE "
+    for key in ["AssocClass", "ResultClass", "ResultRole"] {
+        let value = ""
+        for m in c.modifiers.clone() {
+            if m.name == key.lower() {
+                match m.value.clone() { .Value { v } => { value = to_text(v.clone()) }, _ => {} }
+            }
+        }
+        if value != "" { q.push(sep); q.push("${key}=${value}"); sep = " " }
+    }
+    if schema { q.push(sep); q.push("SchemaOnly") }
+    q
+}
+
+fn assoc_cells(r: Rec) -> Vec<str> {
+    let cols: Vec<Col> = Vec.new()
+    for p in r.props.clone() { cols.push(Col { name: p.name.clone(), src: p.name.clone() }) }
+    let cells: Vec<str> = Vec.new()
+    for col in sort_columns(cols) { cells.push(to_text(format_value(lookup(r.clone(), col.src.clone()) ?? Cim.Null, false))) }
+    cells
+}
+
+fn assoc_columns(rows: Vec<Vec<str>>) -> u64 {
+    if rows.len() == 0 { return 0 }
+    rows[rows.len() - 1].len()
+}
+
+test "mixed association output follows the final schema" {
+    let rows: Vec<Vec<str>> = Vec.new()
+    assert assoc_columns(rows.clone()) == 0
+    let cells: Vec<str> = Vec.new()
+    cells.push("a")
+    rows.push(cells.clone())
+    cells.push("b")
+    cells.push("c")
+    rows.push(cells.clone())
+    assert assoc_columns(rows.clone()) == 3
+    rows.push(rows[0].clone())
+    assert assoc_columns(rows) == 1
+}
+
+fn path_row(text: str) -> Rec {
+    let props: Vec<Prop> = Vec.new()
+    props.push(Prop { name: wide("__PATH"), value: Cim.Str { s: wide(text) }, system: true })
+    Rec { has_server: false, server: Vec.new(), props }
+}
+
+fn source_paths(ns: str, plan: Plan) -> Vec<str> needs { wmicport.Wmi } fails { WmiError } {
+    if !plan.class_mode && !plan.has_path { return select_paths(ns, plan.clone())? }
+    let r = Wmi.object(ns, if plan.class_mode { plan.class.clone() } else { plan.path.clone() })?
+    let paths: Vec<str> = Vec.new()
+    match prop_text(r, "__PATH") {
+        .Some(p) => { paths.push(p.clone()) },
+        .None => { fail WmiError.Hr { step: "GetObject", code: hr_not_found() } },
+    }
+    paths
+}
+
+fn assoc_failure(c: Command, e: WmiError, computer: str) -> Live needs { wmicport.Wmi } {
+    match e.clone() {
+        .Hr { step, code } => {
+            let op = if step == "GetObject" { "class" } else { "query" }
+            let o = render_error(req_from_command(c), MgmtError { code: code.to_u32(), operation: wide(op), message: wide(status_msg(code.to_u32())) }, wide(computer))
+            return Live { status: code.to_u32(), out: o.stdout.clone(), err: o.stderr.clone() }
+        },
+        _ => { return werr(e.clone(), Verb.Assoc, "", "", "", "") },
+    }
+}
+
+fn run_assoc(c: Command, ns: str, original: Plan, computer: str, style: str) -> Live needs { wmicport.Wmi } {
+    let plan = original.clone()
+    if plan.has_path { plan.class = plan.path.clone(); plan.has_path = false }
+    let paths = try { source_paths(ns, plan.clone())? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
+    if paths.len() == 0 { return Live { status: 0, out: "\r\r\n\r\r\n", err: "No Instance(s) Available.\r\r\n" } }
+    let rows: Vec<Rec> = Vec.new()
+    let err = ""
+    for path in paths {
+        rows.push(path_row(path.clone()))
+        for m in c.modifiers.clone() {
+            if is_assoc_switch(m.name.clone()) && unquote(m.raw_value.clone()).len() == 0 {
+                return Live { status: 0x80041017, out: "${NL}${NL}", err: "Node - ${computer}${NL}ERROR:${NL}Description = Invalid query${NL}" }
+            }
+        }
+        let q = assoc_query(path.clone(), c.clone(), plan.class_mode)
+        let schema = plan.class_mode && style != ""
+        let found = try { Wmi.query(ns, q, if schema { 2 } else { 0 }, 3)? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
+        if found.len() == 0 { err.push("${path} - No Associator(s) Available.\r\r\n") }
+        if schema {
+            // Native WMIC projects only the source path and includes full related class definitions.
+            let name = escaped_text(plan.class.clone())
+            let doc = "<COMMAND><RESULTS><CIM><CLASS NAME=\"${name}\"><PROPERTY NAME=\"__PATH\" TYPE=\"string\">"
+            doc.push(element("VALUE", path.clone()))
+            doc.push("</PROPERTY></CLASS>")
+            for item in found { doc.push(item.xml.clone()) }
+            doc.push("</CIM></RESULTS></COMMAND>")
+            return apply_style(doc, style, Vec.new(), 0, err)
+        }
+        let all: Vec<Vec<str>> = Vec.new()
+        for r in to_recs(found) { all.push(assoc_cells(r.clone())) }
+        // The real WMIC aligns each column across the records of one group; the source path counts for the first.
+        let widths: Vec<u64> = Vec.new()
+        for cells in all.clone() {
+            let j: u64 = 0
+            while j < cells.len() {
+                if j >= widths.len() { widths.push(if j == 0 { path.len() } else { 0 }) }
+                if cells[j].len() > widths[j] { widths[j] = cells[j].len() }
+                j += 1
+            }
+        }
+        // WMIC uses the final record's column count, retaining widths from earlier rows.
+        let columns = assoc_columns(all.clone())
+        for cells in all {
+            let line = ""
+            let j: u64 = 0
+            while j < cells.len() {
+                if j >= columns { break }
+                if j > 0 { line.push("  ") }
+                let cell = cells[j].clone()
+                if (j + 1 < cells.len()) && (j + 1 < columns) { while cell.len() < widths[j] { cell.push(" ") } }
+                line.push(cell)
+                j += 1
+            }
+            rows.push(path_row(line))
+        }
+    }
+    let cols: Vec<Col> = Vec.new()
+    cols.push(Col { name: wide("__PATH"), src: wide("__PATH") })
+    Live { status: 0, out: to_text(table_text(rows, cols)), err }
+}

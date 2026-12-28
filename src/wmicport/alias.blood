@@ -5,15 +5,15 @@ namespace wmicport
 
 pub struct AQual { name: str, first: Option<str> }
 
-pub struct AProp { name: str, derivation: str, quals: Vec<AQual> }
+pub struct AProp { description: str, name: str, derivation: str, quals: Vec<AQual> }
 
 pub struct AFormat { name: str, kind: str, props: Vec<AProp> }
 
 pub struct AParam { para_id: str, ty: Option<str>, quals: Vec<AQual> }
 
-pub struct AVerb { name: str, derivation: str, vtype: i64, params: Vec<AParam> }
+pub struct AVerb { description: str, name: str, derivation: str, vtype: i64, params: Vec<AParam> }
 
-pub struct AliasDef { friendly: str, description: str, formats: Vec<AFormat>, verbs: Vec<AVerb> }
+pub struct AliasDef { target: str, pwhere: str, namespace_name: str, locale: str, server: str, friendly: str, description: str, formats: Vec<AFormat>, verbs: Vec<AVerb> }
 
 pub struct AliasStore { defs: Vec<AliasDef> }
 
@@ -67,7 +67,7 @@ pub fn load_aliases(root: std.json.Value) -> AliasStore {
         for f in jlist(jget(a.clone(), "Formats")) {
             let props: Vec<AProp> = Vec.new()
             for p in jlist(jget(f.clone(), "Properties")) {
-                props.push(AProp { name: jstr_or(jget(p.clone(), "Name"), ""), derivation: jstr_or(jget(p.clone(), "Derivation"), jstr_or(jget(p.clone(), "Name"), "")), quals: load_quals(jget(p.clone(), "Qualifiers")) })
+                props.push(AProp { description: jstr_or(jget(p.clone(), "Description"), "<null>"), name: jstr_or(jget(p.clone(), "Name"), ""), derivation: jstr_or(jget(p.clone(), "Derivation"), jstr_or(jget(p.clone(), "Name"), "")), quals: load_quals(jget(p.clone(), "Qualifiers")) })
             }
             formats.push(AFormat { name: jstr_or(jget(f.clone(), "Name"), ""), kind: jstr_or(jget(f.clone(), "Format"), ""), props: props })
         }
@@ -82,9 +82,18 @@ pub fn load_aliases(root: std.json.Value) -> AliasStore {
                 })
             }
             let vtype: i64 = match jget(vb.clone(), "VerbType") { .Number { value: n } => parse_int(n.text.clone()) ?? -1, _ => -1 }
-            verbs.push(AVerb { name: jstr_or(jget(vb.clone(), "Name"), ""), derivation: jstr_or(jget(vb.clone(), "Derivation"), jstr_or(jget(vb.clone(), "Name"), "")), vtype: vtype, params: params })
+            verbs.push(AVerb { description: jstr_or(jget(vb.clone(), "Description"), "<null>"), name: jstr_or(jget(vb.clone(), "Name"), ""), derivation: jstr_or(jget(vb.clone(), "Derivation"), jstr_or(jget(vb.clone(), "Name"), "")), vtype: vtype, params: params })
         }
-        defs.push(AliasDef { friendly: jstr_or(jget(a.clone(), "FriendlyName"), ""), description: desc, formats: formats, verbs: verbs })
+        let connection = jget(a.clone(), "Connection")
+        defs.push(AliasDef {
+            target: jstr_or(jget(a.clone(), "Target"), ""),
+            pwhere: jstr_or(jget(a.clone(), "PWhere"), ""),
+            namespace_name: jstr_or(jget(connection.clone(), "NameSpace"), ""),
+            locale: jstr_or(jget(connection.clone(), "Locale"), ""),
+            server: jstr_or(jget(connection.clone(), "Server"), ""),
+            friendly: jstr_or(jget(a.clone(), "FriendlyName"), ""),
+            description: desc, formats: formats, verbs: verbs,
+        })
     }
     AliasStore { defs: defs }
 }

@@ -62,20 +62,40 @@ foreach ($c in $cases) {
     $r = Run $c[0]
     if ($r.Out -ceq $c[1] -and $r.Code -eq 0 -and $r.Err -eq '') { $pass++ } else { $fail++; "MISMATCH [$($c[0])] code=$($r.Code)"; "  got =" + ($r.Out -replace "`r", '\r' -replace "`n", '\n'); "  want=" + ($c[1] -replace "`r", '\r' -replace "`n", '\n') }
 }
-# os list full: stable properties only (free memory, clocks and counters change between two reads)
-$full = Run 'os list full'
-$volatile = 'FreePhysicalMemory', 'FreeVirtualMemory', 'FreeSpaceInPagingFiles', 'LocalDateTime', 'NumberOfProcesses', 'NumberOfUsers', 'SizeStoredInPagingFiles'
-$want = ViewOracle 'os' 'FULL'
-$strip = { param($t) ($t -split "`r`r`n" | Where-Object { $_ -and (($_ -split '=')[0] -notin $volatile) }) -join "`n" }
-if ($full.Code -eq 0 -and $full.Err -eq '' -and (& $strip $full.Out) -ceq (& $strip $want) -and $full.Out.StartsWith("$nl$nl")) { $pass++ } else { $fail++; "MISMATCH os list full"; "  got =" + ((& $strip $full.Out) -replace "`n",' | '); "  want=" + ((& $strip $want) -replace "`n",' | ') }
+# Project the declared properties, including any the local provider lacks.
+$schemaNames = (Get-CimClass Win32_OperatingSystem).CimClassProperties.Name
+$osViews = ($aliasData | Where-Object FriendlyName -eq 'OS').Formats
+foreach ($view in 'FULL','WRITEABLE') {
+    $fields = ($osViews | Where-Object Name -eq $view).Properties.Derivation
+    $missing = @($fields | Where-Object { $_ -and $_ -notin $schemaNames })
+    $result = Run "os list $view"
+    if ($missing.Count) {
+        $blank = if ($view -eq 'FULL') { "$nl$nl$nl" } else { "$nl$nl" }
+        $ok = $result.Code -eq 2147749911 -and $result.Err -ceq "Node - $node${nl}ERROR:${nl}Description = Invalid query$nl" -and $result.Out -ceq $blank
+    } else {
+        $stable = { param($text) ($text -split "`r`r`n" | Where-Object {
+            $_ -and ($_ -split '=')[0] -notin 'FreePhysicalMemory','FreeVirtualMemory','FreeSpaceInPagingFiles','LocalDateTime','NumberOfProcesses','NumberOfUsers','SizeStoredInPagingFiles'
+        }) -join "`n" }
+        $want = ViewOracle 'os' $view
+        $ok = $result.Code -eq 0 -and !$result.Err -and (& $stable $result.Out) -ceq (& $stable $want)
+    }
+    if ($ok) { $pass++ } else { $fail++; "MISMATCH os list $view code=$($result.Code)" }
+}
 # os list system: system properties built from CimClass and CimSystemProperties
 $cls = Get-CimClass Win32_OperatingSystem
 $chain = @(); $n = $cls.CimSuperClassName; while ($n) { $chain += $n; $n = (Get-CimClass $n).CimSuperClassName }
+$query = [Management.ManagementObjectSearcher]::new('ROOT\CIMV2', 'SELECT __CLASS,__DERIVATION,__DYNASTY,__GENUS,__NAMESPACE,__PATH,__PROPERTY_COUNT,__RELPATH,__SERVER,__SUPERCLASS FROM Win32_OperatingSystem')
+try {
+    $system = @{}
+    foreach ($item in $query.Get()) {
+        foreach ($property in $item.SystemProperties) { $system[$property.Name] = $property.Value }
+    }
+} finally { $query.Dispose() }
 $srv = $os.CimSystemProperties.ServerName
 $sysExpect = "$nl$nl" + ((
-  "__PATH=\\$srv\root\cimv2:Win32_OperatingSystem=@", '__NAMESPACE=root\cimv2', "__SERVER=$srv",
-  ('__DERIVATION={' + (($chain | ForEach-Object { '"' + $_ + '"' }) -join ',') + '}'), "__PROPERTY_COUNT=$($cls.CimClassProperties.Count)",
-  '__RELPATH=Win32_OperatingSystem=@', "__DYNASTY=$($chain[-1])", "__SUPERCLASS=$($cls.CimSuperClassName)", '__CLASS=Win32_OperatingSystem', '__GENUS=2'
+  "__PATH=\\$srv\ROOT\CIMV2:Win32_OperatingSystem=@", '__NAMESPACE=ROOT\CIMV2', "__SERVER=$srv",
+  ('__DERIVATION={' + (($chain | ForEach-Object { '"' + $_ + '"' }) -join ',') + '}'), "__PROPERTY_COUNT=$($system.__PROPERTY_COUNT)",
+  '__RELPATH=Win32_OperatingSystem=@', "__DYNASTY=$($system.__DYNASTY)", "__SUPERCLASS=$($cls.CimSuperClassName)", '__CLASS=Win32_OperatingSystem', '__GENUS=2'
 ) -join $nl) + "$nl$nl$nl$nl"
 $sys = Run 'os list system /format:list'
 if ($sys.Code -eq 0 -and $sys.Out -ceq $sysExpect) { $pass++ } else { $fail++; "MISMATCH os list system /format:list"; "  got =" + ($sys.Out -replace "`r",'' -replace "`n",' | '); "  want=" + ($sysExpect -replace "`r",'' -replace "`n",' | ') }
@@ -87,8 +107,8 @@ $badOk = ($bad.Err -ceq "Node - $node${nl}ERROR:${nl}Description = Invalid query
 if ($badOk) { $pass++ } else { $fail++; "MISMATCH invalid property: code=$($bad.Code) err=[$($bad.Err -replace "`r",'\r')]" }
 # Verbs: output against the Microsoft captures (host name swapped), then real writes checked through CIM.
 $cap = Join-Path (Split-Path $Assets -Parent) 'tests\fixtures\method-reference'
-# WMI reports the namespace in its own case; this host says root\cimv2, the capture host ROOT\CIMV2.
-function CapText($id, $ext) { $f = Join-Path $cap "$id.$ext.bin"; if (Test-Path $f) { [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f)) -replace 'DESKTOP-N4H9E7R', $node -replace 'ROOT\\CIMV2', 'root\cimv2' }  else { $null } }
+# Alias connections preserve the namespace spelling in the metadata.
+function CapText($id, $ext) { $f = Join-Path $cap "$id.$ext.bin"; if (Test-Path $f) { [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f)) -replace 'DESKTOP-N4H9E7R', $node }  else { $null } }
 $capCases = [ordered]@{
   'getowner-pid0' = 'process where ProcessId=0 call GetOwner'; 'getowner-empty' = 'process where ProcessId=4294967295 call GetOwner'
   'getowner-static' = 'class Win32_Process call GetOwner'; 'invalid-method' = 'os call WmicCompatMissingMethod'; 'call-missing-method' = 'process call'
@@ -120,5 +140,33 @@ if ($procId -gt 0) {
 }
 $ev = Run 'environment create name=1'
 if ($ev.Code -eq 2147749896 -and $ev.Err -ceq "ERROR:${nl}Description = Invalid parameter$nl") { $pass++ } else { $fail++; "MISMATCH create with missing properties: code=$($ev.Code) err=[$($ev.Err -replace "`r",'\r')]" }
+
+# Behaviours taken from the real WMIC.exe (report 18): each is also checked by tools/diff-real-wmic.py where WMIC is installed.
+$realCases = @(
+  @{ L = '/trace:off os /?'; Err = ''; Code = 0 },
+  @{ L = '/user:Example context'; Err = 'Enter the password :'; Code = 0 },
+  @{ L = '/user:Example /password:placeholder context'; Err = ''; Code = 0 },
+  @{ L = '/node:.,example.invalid os get Caption'; Err = "Remote nodes are not supported.$nl"; Code = 47056 },
+  @{ L = '/node:localhost process where ProcessId=4294967295 call GetOwner'; Err = "Explicit nodes require a local aggregate read.$nl"; Code = 47056 },
+  @{ L = 'ＯＳ get Caption'; Out = ''; Err = "OS - Alias not found.$nl"; Code = 44135 },
+  @{ L = 'class Win32_OperatingSystem get /format:rawxml'; OutLike = '*<CLASS NAME="Win32_OperatingSystem"*<METHOD *'; Err = ''; Code = 0 },
+  @{ L = 'class Win32_OperatingSystem get /format:table'; Out = "$nl$nl"; Err = ''; Code = 0 },
+  @{ L = 'alias OS where "FriendlyName=''CPU''" get FriendlyName'; Out = "$nl$nl"; Err = "Node - $node${nl}ERROR:${nl}Description = Invalid query$nl"; Code = 2147749911 },
+  @{ L = '/role:root\WmicResearchMissingRole os get Caption'; Out = ''; Err = "ERROR:${nl}Description = Invalid namespace$nl"; Code = 2147749902 },
+  @{ L = '/namespace:root\default os get Caption'; Code = 0; OutLike = 'Caption*Microsoft Windows*' },
+  @{ L = 'path WmicCompatMissingClass get Name'; Out = ''; Err = "ERROR:${nl}Description = Not found$nl"; Code = 2147749890 },
+  @{ L = 'class Win32_OperatingSystem list brief'; Out = ''; Err = "LIST verb is allowed only with <alias> name.$nl"; Code = 44007 },
+  @{ L = 'class Win32_OperatingSystem get /value'; Out = "$nl$nl$nl"; Err = ''; Code = 0 },
+  @{ L = 'os where "" get Caption'; Err = "Node - $node${nl}ERROR:${nl}Description = Invalid query$nl"; Code = 2147749911 },
+  @{ L = 'os where get Caption'; Out = ''; Err = "Caption - Invalid alias verb.$nl"; Code = 44029 },
+  @{ L = 'quit'; Out = ''; Err = ''; Code = 0 }
+)
+foreach ($k in $realCases) {
+    $r = Run $k.L
+    $ok = ($r.Code -eq $k.Code) -and (-not $k.ContainsKey('Out') -or $r.Out -ceq $k.Out) -and (-not $k.ContainsKey('Err') -or $r.Err -ceq $k.Err) -and (-not $k.ContainsKey('OutLike') -or $r.Out -like $k.OutLike)
+    if ($ok) { $pass++ } else { $fail++; "MISMATCH real-wmic behaviour: $($k.L) code=$($r.Code) out=[$($r.Out -replace "`r",'\r')] err=[$($r.Err -replace "`r",'\r')]" }
+}
 $ns = Run 'os get Caption'
 "live comparison: pass=$pass fail=$fail"
+
+if ($fail -ne 0) { exit 1 }
