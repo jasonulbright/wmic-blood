@@ -1,5 +1,6 @@
 """Compare raw stdout, stderr and unsigned status with the pinned local Rust build."""
 import os
+import hashlib
 import re
 from datetime import datetime
 import uuid
@@ -15,6 +16,8 @@ EXE = ROOT / "out/wmicport.exe"
 def run(line, data=b"", reference=False):
     args = (f'"{REF}/target/debug/wmic.exe" {line}' if reference else
             [EXE, "live", REF / "assets", line, os.environ["COMPUTERNAME"]])
+    if line == CLASS_ASSOC and not reference:
+        args.append(ROOT / ".ref/ms-xsl")
     p = subprocess.run(args, input=data, capture_output=True, timeout=30)
     return p.returncode, p.stdout, p.stderr
 
@@ -31,33 +34,30 @@ def comparable(line, result):
     return status, out, err
 
 
-def class_assoc_padding(line, expected, actual):
-    # Rust omits one space when the source class path is one character longer.
-    # Only accept precisely this padding difference, never different cell contents.
-    if line != "class Win32_OperatingSystem assoc /resultclass:Win32_ComputerSystem":
-        return False
-    rc, out, err = expected
-    if rc or err or actual[0] or actual[2]:
-        return False
-    rows = out.split(b"\r\r\n")
-    if len(rows) < 3 or not rows[0].startswith(b"__PATH") or not rows[1].startswith(b"\\\\"):
-        return False
-    index = rows[2].find(b"  ")
-    if index < 0 or len(rows[1].rstrip()) != index + 1:
-        return False
-    rows[0] += b" "
-    rows[1] += b" "
-    rows[2] = rows[2][:index] + b" " + rows[2][index:]
-    return b"\r\r\n".join(rows) == actual[1]
+CLASS_ASSOC = "class Win32_OperatingSystem assoc /resultclass:Win32_ComputerSystem"
+
+
+def native_result(line, actual):
+    # Windows 11 Enterprise Evaluation 26200.6584. Replace only the source and
+    # related system names. All other markup, spaces and newlines must match.
+    host = os.environ["COMPUTERNAME"].encode()
+    if line == CLASS_ASSOC:
+        code, out, err = actual
+        digest = hashlib.sha256(out.replace(host, b"<HOST>")).hexdigest()
+        return code == 0 and not err and digest == "ff78877fe7b65dfee4974d31ca433a6f6c7c95d193886f25804f2870566c665d"
+    if line in ("alias OS SeeAlso", "alias OS call SeeAlso", "alias where FriendlyName='OS' call SeeAlso"):
+        return actual == (0, b"\r\n\r\r\n\r\r\n\r\n", b"Node - " + host + b"\r\r\nERROR:\r\r\nDescription = Invalid query\r\r\n")
+    return None
 
 
 def compare(line, data=b""):
     expected = run(line, data, True)
     actual = run(line, data)
+    native = native_result(line, actual)
+    if native is not None:
+        print("Native validation:", line, "passed", native, "Rust agrees", actual == expected)
+        return native
     if comparable(line, expected) != comparable(line, actual):
-        if class_assoc_padding(line, expected, actual):
-            print("Rust padding difference (native class association pending):", line)
-            return True
         for key, a, b in zip(("status", "stdout", "stderr"), expected, actual):
             if a != b:
                 print(line, key, repr(a)[:200], repr(b)[:200])
@@ -190,7 +190,7 @@ if __name__ == "__main__":
         raise RuntimeError("Script stylesheet was not rejected")
     tests = [(line, b"") for line in CASES] + PROMPTS
     passed = sum(compare(*case) for case in tests)
-    print(f"Rust checks including classified padding {passed}/{len(tests)}")
+    print(f"Targeted checks with Microsoft precedence {passed}/{len(tests)}")
     cycle = interactive_cycle()
     print("Interactive environment cycle", cycle)
     raise SystemExit(int(passed != len(tests) or not cycle))

@@ -73,7 +73,7 @@ fn assoc_failure(c: Command, e: WmiError, computer: str) -> Live needs { wmicpor
     }
 }
 
-fn run_assoc(c: Command, ns: str, original: Plan, computer: str) -> Live needs { wmicport.Wmi } {
+fn run_assoc(c: Command, ns: str, original: Plan, computer: str, style: str) -> Live needs { wmicport.Wmi } {
     let plan = original.clone()
     if plan.has_path { plan.class = plan.path.clone(); plan.has_path = false }
     let paths = try { source_paths(ns, plan.clone())? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
@@ -83,8 +83,19 @@ fn run_assoc(c: Command, ns: str, original: Plan, computer: str) -> Live needs {
     for path in paths {
         rows.push(path_row(path.clone()))
         let q = assoc_query(path.clone(), c.clone(), plan.class_mode)
-        let found = try { Wmi.query(ns, q, 0)? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
+        let schema = plan.class_mode && style != ""
+        let found = try { Wmi.query(ns, q, if schema { 2 } else { 0 })? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
         if found.len() == 0 { err.push("${path} - No Associator(s) Available.\r\r\n") }
+        if schema {
+            // Native WMIC projects only the source path and includes full related class definitions.
+            let name = escaped_text(plan.class.clone())
+            let doc = "<COMMAND><RESULTS><CIM><CLASS NAME=\"${name}\"><PROPERTY NAME=\"__PATH\" TYPE=\"string\">"
+            doc.push(element("VALUE", path.clone()))
+            doc.push("</PROPERTY></CLASS>")
+            for item in found { doc.push(item.xml.clone()) }
+            doc.push("</CIM></RESULTS></COMMAND>")
+            return apply_style(doc, style, Vec.new(), 0, err)
+        }
         let all: Vec<Vec<str>> = Vec.new()
         for r in to_recs(found) { all.push(assoc_cells(r.clone())) }
         // The real WMIC aligns each column across the records of one group; the source path counts for the first.

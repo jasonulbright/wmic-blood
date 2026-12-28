@@ -1,6 +1,6 @@
 namespace wmicport
 
-// Port of wmic-compat src/session/settings.rs, nodes.rs (no @file lists) and the CONTEXT text of presentation.rs.
+// Port of wmic-compat src/session/settings.rs, nodes.rs (live node files are expanded by nodes.blood) and the CONTEXT text of presentation.rs.
 
 pub struct Settings {
     output: Vec<u16>,

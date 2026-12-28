@@ -42,6 +42,10 @@ if ($Audit) {
 if ($Real) {
     # Needs Microsoft's wmic_dlc package installed (see docs/18-real-wmic-differential.md). Unexplained differences fail the run.
     if (-not (Test-Path 'C:\Windows\System32\wbem\WMIC.exe')) { throw 'WMIC.exe is not installed; see docs/18-real-wmic-differential.md' }
+    if (Test-Path "$root\.ref\ms-xsl\mof.xsl") {
+        & py -B "$PSScriptRoot\check-ms-captures.py"
+        if ($LASTEXITCODE -ne 0) { throw 'Microsoft capture comparison failed' }
+    }
     & py -B "$PSScriptRoot\diff-real-wmic.py"
     if ($LASTEXITCODE -ne 0) { throw 'Differential against the real WMIC found unexplained differences' }
 }

@@ -13,7 +13,7 @@ pub struct AParam { para_id: str, ty: Option<str>, quals: Vec<AQual> }
 
 pub struct AVerb { name: str, derivation: str, vtype: i64, params: Vec<AParam> }
 
-pub struct AliasDef { friendly: str, description: str, formats: Vec<AFormat>, verbs: Vec<AVerb> }
+pub struct AliasDef { target: str, pwhere: str, namespace_name: str, locale: str, server: str, friendly: str, description: str, formats: Vec<AFormat>, verbs: Vec<AVerb> }
 
 pub struct AliasStore { defs: Vec<AliasDef> }
 
@@ -84,7 +84,16 @@ pub fn load_aliases(root: std.json.Value) -> AliasStore {
             let vtype: i64 = match jget(vb.clone(), "VerbType") { .Number { value: n } => parse_int(n.text.clone()) ?? -1, _ => -1 }
             verbs.push(AVerb { name: jstr_or(jget(vb.clone(), "Name"), ""), derivation: jstr_or(jget(vb.clone(), "Derivation"), jstr_or(jget(vb.clone(), "Name"), "")), vtype: vtype, params: params })
         }
-        defs.push(AliasDef { friendly: jstr_or(jget(a.clone(), "FriendlyName"), ""), description: desc, formats: formats, verbs: verbs })
+        let connection = jget(a.clone(), "Connection")
+        defs.push(AliasDef {
+            target: jstr_or(jget(a.clone(), "Target"), ""),
+            pwhere: jstr_or(jget(a.clone(), "PWhere"), ""),
+            namespace_name: jstr_or(jget(connection.clone(), "NameSpace"), ""),
+            locale: jstr_or(jget(connection.clone(), "Locale"), ""),
+            server: jstr_or(jget(connection.clone(), "Server"), ""),
+            friendly: jstr_or(jget(a.clone(), "FriendlyName"), ""),
+            description: desc, formats: formats, verbs: verbs,
+        })
     }
     AliasStore { defs: defs }
 }

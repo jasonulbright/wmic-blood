@@ -45,11 +45,11 @@ The Blood tests live under `src/wmicport/`. The reference-backed cases are run b
 
 ## Differential against the real WMIC
 
-`pwsh tools/test-all.ps1 -Real` runs 1,010 read-only command lines through Microsoft's `WMIC.exe` (the unsupported `wmic_dlc.zip` package, installed first) and through the port, and fails on unexplained differences. See the [original baseline](docs/18-real-wmic-differential.md) and [current audit](docs/19-microsoft-parity.md). Stage five trusted Microsoft stylesheets with `pwsh tools/stage-ms-xsl.ps1 -Source <directory>` for format retries. The script leaves Windows unchanged. After staging, run `py -B tools/check-ms-captures.py` to check eight Microsoft captures independently of Rust.
+`pwsh tools/test-all.ps1 -Real` runs 1,010 read-only command lines through Microsoft's `WMIC.exe` (the unsupported `wmic_dlc.zip` package, installed first) and through the port, and fails on unexplained differences. See the [original baseline](docs/18-real-wmic-differential.md) and [current audit](docs/20-native-wmic.md). Stage five trusted Microsoft stylesheets with `pwsh tools/stage-ms-xsl.ps1 -Source <directory>` for format retries. The script leaves Windows unchanged. After staging, run `py -B tools/check-ms-captures.py` to run 13 Microsoft checks independently of Rust.
 
 ## Parity audit
 
-Run `pwsh tools/test-all.ps1 -Audit` with Cargo and the Windows Python 3 launcher. The [latest audit report](docs/19-microsoft-parity.md) describes the comparisons and known gaps. Live tests create and remove a temporary user variable and a loopback ping process. The audit also checks interactive decisions against a second temporary user variable. It does not flush DNS or change a live class.
+Stage the Microsoft stylesheets first, then run `pwsh tools/test-all.ps1 -Audit -Real` with Cargo and the Windows Python 3 launcher. The [latest audit report](docs/20-native-wmic.md) describes the comparisons and known gaps. Live tests create and remove a temporary user variable and a loopback ping process. The audit also checks interactive decisions against a second temporary user variable. It does not flush DNS or change a live class.
 
 Use `/interactive:on` before a target to request confirmation. Class-level set and delete apply to the WMI schema. Use only a disposable class for write tests.
 
@@ -57,10 +57,13 @@ Use `/interactive:on` before a target to request confirmation. Class-level set a
 
 ```powershell
 $port = '.\out\wmicport.exe'
+& $port live .ref\wmic\assets 'class Win32_OperatingSystem assoc /resultclass:Win32_ComputerSystem' $env:COMPUTERNAME .ref\ms-xsl
 & $port live .ref\wmic\assets 'class Win32_Process call Create /?' $env:COMPUTERNAME
 & $port live .ref\wmic\assets 'path Win32_OperatingSystem get Caption /?' $env:COMPUTERNAME
 & $port live .ref\wmic\assets 'os get Caption,Version /format:rawxml' $env:COMPUTERNAME
 & $port live .ref\wmic\assets 'os get Caption /format:".ref\wmic\tests\fixtures\xsl\parameters.xsl":"greeting=hello"' $env:COMPUTERNAME
 ```
+
+Pass the staged stylesheet directory for native class association markup. Omitting it retains the earlier table view. The capture audit uses local loopback reads for node lists and compares the exact Windows caption. See the native report for coverage limits.
 
 Use `/format:xml` for a colored HTML view and `/format:rawxml` for the XML document. The `mof` format produces WMIC-style HTML markup. The `htable` and `hform` formats produce a table and a form. Use a local UTF-8 stylesheet for custom transformations. The port disables scripts, imports and secondary documents.

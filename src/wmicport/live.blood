@@ -74,6 +74,12 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
     let aliases_json = load_json("${assets}/aliases.json")?
     let store = load_aliases(aliases_json.clone())
     let c = try { parse_command(wide("wmic ${line}"), false)? } catch { e => { let o = emit_parse_error(e.clone()); return Live { status: o.status, out: o.out.clone(), err: o.err.clone() } } }
+    if has_mod(c.clone(), "node") && (c.verb is .Get || c.verb is .List) && !c.help { c = resolve_node_files(c.clone()) }
+    if has_mod(c.clone(), "trace") && c.has_target && c.target is .Alias && (c.help || c.verb is .Get || c.verb is .List) {
+        let msgs = Messages { v: load_json("${assets}/help-en-US.json")? }
+        let o = run_command(wide("wmic ${line}"), false, store.clone(), msgs, default_settings(), wide(computer))
+        if !o.needs_provider { return Live { status: o.status, out: o.out.clone(), err: o.err.clone() } }
+    }
     if c.help {
         let m = Messages { v: load_json("${assets}/help-en-US.json")? }
         return live_help(c, m, store)
@@ -84,7 +90,14 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
         let o = run_command(wide("wmic ${line}"), false, store.clone(), msgs, default_settings(), wide(computer))
         if !o.needs_provider { return Live { status: o.status, out: o.out.clone(), err: o.err.clone() } }
     }
-    if !(c.verb is .Get || c.verb is .List) { return dispatch_live(c, aliases_json, store, computer, "", Vec.new(), Vec.new()) }
+    if !(c.verb is .Get || c.verb is .List) {
+        let class_style = ""
+        if c.verb is .Assoc && c.target is .Class && sheets != "" {
+            class_style = read_mof_style(sheets)
+            if class_style == "" { return style_error() }
+        }
+        return dispatch_live(c, aliases_json, store, computer, class_style, Vec.new(), Vec.new())
+    }
     let style = ""
     let params: Vec<str> = Vec.new()
     let last: i64 = -1
@@ -134,14 +147,20 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
         let fmt = to_text(explicit_format(req_from_command(c.clone())) ?? Vec.new()).lower()
         if c.properties.len() > 0 { return fail_out(0xACBC, "Invalid GET Expression.") }
         if fmt == "" || fmt == "mof" {
-            if sheets == "" || sheets.starts_with("\\\\") || sheets.starts_with("//") || sheets.contains("://") { return style_error() }
-            style = try { std.sys.Fs.read_text("${sheets}/mof.xsl")? } catch { _ => { return style_error() } }
-            if style == "" || style.lower().contains(":include") || style.lower().contains(":import") { return style_error() }
+            style = read_mof_style(sheets)
+            if style == "" { return style_error() }
         }
     }
     let result = dispatch_live(c, aliases_json, store, computer, style, params, before)
     for table in after { result.out = translate_text(result.out.clone(), table.clone()) }
     result
+}
+
+fn read_mof_style(sheets: str) -> str needs { std.sys.Fs } {
+    if sheets == "" || sheets.starts_with("\\\\") || sheets.starts_with("//") || sheets.contains("://") { return "" }
+    let style = try { std.sys.Fs.read_text("${sheets}/mof.xsl")? } catch { _ => { return "" } }
+    if style == "" || style.lower().contains(":include") || style.lower().contains(":import") { return "" }
+    style
 }
 
 fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, computer: str, style: str, params: Vec<str>, before: Vec<str>) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Stdio } {
@@ -160,7 +179,21 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
             }
         }
     }
-    if s.explicit_nodes { return fail_out(0xB7D0, "Explicit nodes are not supported.") }
+    let count: u64 = 1
+    if s.explicit_nodes {
+        if !(c.verb is .Get || c.verb is .List) || !s.aggregate || s.has_user || s.has_authority {
+            return fail_out(0xB7D0, "Explicit nodes require a local aggregate read.")
+        }
+        s = dedupe_nodes(s.clone(), wide(computer))
+        for name in s.nodes.clone() {
+            let key = to_text(name).lower()
+            if key != "." && key != "localhost" && key != computer.lower() && key != "127.0.0.1" && key != "::1" {
+                return fail_out(0xB7D0, "Remote nodes are not supported.")
+            }
+        }
+        count = s.nodes.len()
+        if count == 0 { return fail_out(0xB7D0, "Empty node list.") }
+    }
     let supported = c.verb is .Assoc || c.verb is .Get || c.verb is .List || c.verb is .Call || c.verb is .Set || c.verb is .Create || c.verb is .Delete
     if !supported || c.help { return fail_out(0xB7D0, "This verb is not supported.") }
     match c.target.clone() {
@@ -246,7 +279,7 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
             return Live { status: 0, out: output.stdout.clone(), err: "" }
         }
     }
-    if c.verb is .Assoc { return run_assoc(c.clone(), ns, plan.clone(), computer) }
+    if c.verb is .Assoc { return run_assoc(c.clone(), ns, plan.clone(), computer, style) }
     if c.verb is .Call && plan.def_idx >= 0 {
         let requested = c.method.clone() ?? Vec.new()
         for v in store.defs[plan.def_idx.to_u64()].verbs.clone() {
@@ -282,7 +315,7 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
     let system = false
     for field in projection.clone() { if to_text(field.clone()).starts_with("__") { system = true } }
     if xml && system { xml_mode = 2 }
-    let rows = try { Wmi.query(ns.clone(), wql, xml_mode)? } catch {
+    let rows = try { query_local_nodes(ns.clone(), wql, xml_mode, count)? } catch {
         WmiError.Hr { step, code } => {
             let o = render_error(req.clone(), MgmtError { code: code.to_u32(), operation: wide(if step == "ConnectServer" { "connect" } else { "query" }), message: wide(status_msg(code.to_u32())) }, node.clone())
             if html { return Live { status: code.to_u32(), out: html_instances(Vec.new(), computer, fmt == "hform", system), err: o.stderr.clone() } }

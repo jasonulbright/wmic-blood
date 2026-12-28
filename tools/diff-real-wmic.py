@@ -73,10 +73,6 @@ def classify(a, r, b, mode):
                 return 'xml-echo'
         if a in ('os','os get') and stable_os(r[0]) is not None and stable_os(r[0]) == stable_os(b[0]):
             return 'volatile'
-    if a == 'alias OS SeeAlso' and r == (b'\r\n\r\r\n\r\r\n\r\n',
-            f'Node - {host}\r\r\nERROR:\r\r\nDescription = Invalid query\r\r\n'.encode(), 0) and b == (
-            b'\r\n\r\n', b'Unexpected switch at this level.\r\r\n', 0):
-        return 'conflicting-capture'
     if a.endswith(r'\script.xsl"') and r == (b'script-ok\r\r\n', b'', 0) and b == (
             b'', b'Invalid XSL format (or) file name.\r\r\n', 44210):
         return 'script-disabled'

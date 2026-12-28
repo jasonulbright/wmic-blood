@@ -1,0 +1,79 @@
+namespace wmicport
+
+// WMIC's English cmdalias trace names the call sites, including their spacing.
+// These are compatibility diagnostics for metadata lookup, not a COM event log.
+fn trace_site(call: str, line: u64, ok: bool) -> str {
+    let status = if ok { "SUCCESS" } else { "FAIL" }
+    let pad = if line < 1000 { "    " } else { "   " }
+    "${status}: ${call}\r\nLine:${pad}${line} File: onecore\\admin\\wmi\\wbem\\tools\\wmic\\cmdalias.cpp\r\n"
+}
+
+fn trace_get(key: str, line: u64, value: str) -> str {
+    let args = if line == 314 { "0, -, 0, 0" }
+        else if line == 286 || line == 430 || line == 1221 { " 0, -,0, 0" }
+        else if line == 460 || line == 491 || line == 1943 || line == 1605 || line == 1657 { " 0,-, 0, 0" }
+        else { " 0, -, 0, 0" }
+    let text = trace_site("IWbemClassObject::Get(L\"${key}\",${args})", line, true)
+    text.push("Result:  ${value}\r\n\r\n")
+    text
+}
+
+fn trace_object(path: str, line: u64, ok: bool) -> str {
+    let text = trace_site("IWbemServices::GetObject(L\"${path}\", 0, NULL, -)", line, ok)
+    text.push("\r\n")
+    text
+}
+
+fn trace_connection(ns: str, locale: str, localised: bool) -> str {
+    let text = trace_site("IWbemLocator::ConnectServer(L\"${ns}\", NULL, NULL, L\"${locale}\", 0L, L\"<null>\", NULL, -)", if localised { 2524 } else { 143 }, true)
+    let gap = if localised { "   " } else { " " }
+    text.push("\r\n")
+    text.push(trace_site("CoSetProxyBlanket(-, RPC_C_AUTHN_DEFAULT, RPC_C_AUTHZ_NONE, NULL, 6,${gap}3, -, EOAC_NONE)", if localised { 2538 } else { 162 }, true))
+    text.push("\r\n")
+    text
+}
+
+fn alias_trace(s: Settings, name: Vec<u16>, store: AliasStore) -> str {
+    if !s.trace { return "" }
+    let ns = to_text(s.role.clone())
+    let locale = to_text(s.locale.clone())
+    let text = trace_connection(ns, locale, false)
+    text.push(trace_connection("${ns}\\${locale}", locale, true))
+    let at = alias_find(store.clone(), name.clone())
+    let requested = to_text(name)
+    text.push(trace_object("MSFT_CliAlias.FriendlyName='${requested}'", 239, at >= 0))
+    if at < 0 { return text }
+    let a = store.defs[at.to_u64()].clone()
+    let id = a.friendly.clone()
+    text.push(trace_get("Target", 258, a.target.clone()))
+    text.push(trace_get("PWhere", 286, a.pwhere.clone()))
+    text.push(trace_get("Connection", 314, "<Embeded Object>"))
+    text.push(trace_site("QueryInterface(IID_IWbemClassObject, -)", 330, true))
+    text.push("\r\n")
+    text.push(trace_get("Namespace", 430, a.namespace_name.clone()))
+    text.push(trace_get("Locale", 460, a.locale.clone()))
+    text.push(trace_get("User", 491, "<null>"))
+    text.push(trace_get("Password", 524, "<null>"))
+    text.push(trace_get("Server", 556, a.server.clone()))
+    text.push(trace_get("Authority", 587, "<null>"))
+    text.push(trace_get("__RELPATH", 1943, "MSFT_CliAlias.FriendlyName=\"${id}\""))
+    text.push(trace_object("MSFT_LocalizablePropertyValue.ObjectLocator=\"\",PropertyName=\"Description\",RelPath=\"MSFT_CliAlias.FriendlyName=\\\"${id}\\\"\"", 2610, true))
+    text.push(trace_get("Text", 2621, "<Array>"))
+    let path = "MSFT_CliAlias.FriendlyName='${id}'"
+    text.push(trace_object(path, 2966, true))
+    text.push(trace_get("Verbs", 2977, "<Array>"))
+    text.push(trace_object(path, 1593, true))
+    text.push(trace_get("Formats", 1605, "<Array>"))
+    for fmt in a.formats.clone() { text.push(trace_get("Name", 1657, fmt.name.clone())) }
+    if a.formats.len() > 0 {
+        let last = a.formats[a.formats.len() - 1].clone()
+        text.push(trace_get("Properties", 1694, "<Array>"))
+        if last.props.len() > 0 {
+            text.push(trace_get("Name", 1751, last.props[0].name.clone()))
+            text.push(trace_get("Derivation", 1767, last.props[0].derivation.clone()))
+        }
+    }
+    text.push(trace_object(path, 1210, true))
+    text.push(trace_get("Formats", 1221, "<Array>"))
+    text
+}

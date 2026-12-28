@@ -29,6 +29,28 @@ def record(row, case, folder, status, out, err):
         row["differences"] = [k for k, v in checks.items() if not v]
 
 
+def replay_node_file(folder, case, row, args):
+    # Keep the original encoding, line endings and distinct entry count. Never
+    # open the capture host's UNC path or send a query to its private address.
+    match = re.fullmatch(r'/node:@"[^"]*\\(ascii|utf16)\.nodes" os get Caption', args)
+    if not match:
+        raise ValueError("Unexpected node-file command")
+    stem = match[1]
+    data = (folder.parent / "connections" / (stem + ".nodes")).read_bytes()
+    codec = "utf-16-le" if stem == "utf16" else "ascii"
+    old = "192.168.2.107".encode(codec)
+    if data.count(old) != 1:
+        raise ValueError("Unexpected node fixture")
+    with tempfile.TemporaryDirectory(dir=OUT) as temp:
+        nodes = Path(temp) / "local nodes.txt"
+        nodes.write_bytes(data.replace(old, "127.0.0.1".encode(codec)))
+        p = subprocess.run([OUT / "wmicport.exe", "live", REF / "assets",
+                            f'/node:@"{nodes}" os get Caption', os.environ["COMPUTERNAME"]],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    row["transport"] = "local-loopback"
+    record(row, case, folder, p.returncode, p.stdout, p.stderr)
+
+
 def audit():
     batch, rows, pending = [], [], []
     for path in sorted((REF / "tests/fixtures").glob("*/capture.json")):
@@ -37,6 +59,9 @@ def audit():
             row = dict(suite=path.parent.name, id=case["id"])
             rows.append(row)
             args = base64.b64decode(case["arguments_utf16_base64"]).decode("utf-16le")
+            if row["suite"] == "node-file-reference":
+                replay_node_file(path.parent, case, row, args)
+                continue
             if row["suite"] == "interactive-reference" or not args.strip():
                 row["result"] = "shell"
                 continue
@@ -69,6 +94,8 @@ def audit():
     for suite in sorted({r["suite"] for r in rows}):
         print(suite, dict(Counter(r["result"] for r in rows if r["suite"] == suite)))
     print(len(rows), dict(Counter(r["result"] for r in rows)))
+    if any(row["result"] == "different" for row in rows):
+        raise SystemExit("Microsoft capture mismatch; see out/audit.json")
 
 
 if __name__ == "__main__":

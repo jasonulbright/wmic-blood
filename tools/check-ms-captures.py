@@ -1,4 +1,5 @@
 """Replay selected Microsoft captures without executing the Rust reference."""
+from parity import native_result, CLASS_ASSOC
 import base64
 import json
 import os
@@ -12,7 +13,8 @@ host = os.environ["COMPUTERNAME"]
 checks = {
     "schema": ("class-get", "os-writeable", "os-full", "os-list-default"),
     "syntax": ("class-get",),
-    "alias": ("seealso-bare",),
+    "connection": ("auth-conflict",),
+    "trace": ("alias-unknown", "help"),
     "fallback": ("positional-and-where",),
     "rea-25": ("boundary-1",),
 }
@@ -25,7 +27,7 @@ for suite, ids in checks.items():
     for name in ids:
         case = cases[name]
         args = base64.b64decode(case["arguments_utf16_base64"]).decode("utf-16-le")
-        p = subprocess.run([root / "out/wmicport.exe", "live", ref / "assets", args, host, sheets],
+        p = subprocess.run([root / "out/wmicport.exe", "live", ref / "assets", args, capture["profile"]["computer"] if suite == "connection" else host, sheets],
                            capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
         failures = []
         if p.returncode & 0xffffffff != case["exit_status"]:
@@ -38,4 +40,10 @@ for suite, ids in checks.items():
         if failures:
             raise SystemExit(f"{suite}/{name} differs in {failures}")
         count += 1
+for line in (CLASS_ASSOC, "alias OS SeeAlso", "alias OS call SeeAlso"):
+    p = subprocess.run([root / "out/wmicport.exe", "live", ref / "assets", line, host, sheets],
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    if not native_result(line, (p.returncode, p.stdout, p.stderr)):
+        raise SystemExit(f"Native mismatch: {line}")
+    count += 1
 print(f"Microsoft capture checks passed: {count}")

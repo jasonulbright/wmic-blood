@@ -32,6 +32,12 @@ fn derived(ns: str, plan: Plan, v: AVerb, aliases_json: std.json.Value, store: A
                 }
             }
             result.out.push("\r\n")
+            // Native SeeAlso reports a failed child query but keeps the parent status.
+            if plan.class.lower() == "msft_clialias" && v.derivation.lower() == "wmic alias #__path assoc" {
+                result.err.push("Node - ${computer}${NL}ERROR:${NL}Description = Invalid query${NL}")
+                result.out.push("${NL}${NL}\r\n")
+                continue
+            }
             let child = try { parse_command(wide(expanded), false)? } catch { e => {
                 result.err.push(e.message.clone())
                 result.err.push(nls())

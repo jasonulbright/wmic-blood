@@ -18,13 +18,14 @@ Updated 2026-12-28. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `1
 | Class and path help, advanced formats | 40 of 40 schema help captures, 70 targeted Rust comparisons and 17 unit tests pass | [17](docs/17-help-formats.md) |
 | Historical differential against Microsoft's real `WMIC.exe` | 783 of 1,010 exact; 218 blocked by the package's missing XSL files; 8 known; 1 open (`os assoc`) | [18](docs/18-real-wmic-differential.md) |
 | Microsoft audit with staged stylesheets | 968 of 1,010 byte matches including retries and expected errors, 40 clock, echo or counter differences, one capture conflict and one script restriction | [19](docs/19-microsoft-parity.md) |
+| Native 25H2 verification and audit | 970/1,010 byte matches on the 26H2 differential, 39 timing or echo differences and one intentional script restriction. All 13 Microsoft checks passed. | [20](docs/20-native-wmic.md) |
 
-All 1,036 selected provider-free checks pass. The [latest audit](docs/19-microsoft-parity.md) reports 1,186 exact capture matches, five differences and 1,087 deferred cases. All 672 Rust reads agree after accounting for XML start time. A separate targeted Rust association differs in padding. Microsoft WMIC is authoritative. Require native Windows evidence before dropping behavior based on the 26H2 troubleshooting package.
+All 1,036 selected provider-free checks pass. The [latest audit](docs/20-native-wmic.md) reports 1,191 matching captures, including two local node-file replays. Another 1,023 require providers and 64 require a shell. Native Windows 11 build 26200.6584 resolves the SeeAlso and class association conflicts. Microsoft WMIC takes priority over Rust.
 
 ## Remaining work
 
 - Live success tests for schema changes, live DNS cache flush, embedded object arguments and interactive shell sessions.
-- Trace output, credential prompts, console encoding and node file lists.
+- General tracing beyond alias metadata, interactive credential prompts, console encoding and remote node lists.
 - Arbitrary format chains, HTML sort parameters and nested object arrays. Custom XSLT is limited to local stylesheets without scripts or imports.
 - Exact float output, remote nodes, `/REPEAT`, `/EVERY` and output redirection.
 

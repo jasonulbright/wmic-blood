@@ -143,6 +143,11 @@ if ($ev.Code -eq 2147749896 -and $ev.Err -ceq "ERROR:${nl}Description = Invalid 
 
 # Behaviours taken from the real WMIC.exe (report 18): each is also checked by tools/diff-real-wmic.py where WMIC is installed.
 $realCases = @(
+  @{ L = '/trace:off os /?'; Err = ''; Code = 0 },
+  @{ L = '/user:Example context'; Err = 'Enter the password :'; Code = 0 },
+  @{ L = '/user:Example /password:placeholder context'; Err = ''; Code = 0 },
+  @{ L = '/node:.,example.invalid os get Caption'; Err = "Remote nodes are not supported.$nl"; Code = 47056 },
+  @{ L = '/node:localhost process where ProcessId=4294967295 call GetOwner'; Err = "Explicit nodes require a local aggregate read.$nl"; Code = 47056 },
   @{ L = 'ＯＳ get Caption'; Out = ''; Err = "OS - Alias not found.$nl"; Code = 44135 },
   @{ L = 'class Win32_OperatingSystem get /format:rawxml'; OutLike = '*<CLASS NAME="Win32_OperatingSystem"*<METHOD *'; Err = ''; Code = 0 },
   @{ L = 'class Win32_OperatingSystem get /format:table'; Out = "$nl$nl"; Err = ''; Code = 0 },
