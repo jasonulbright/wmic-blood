@@ -39,7 +39,7 @@ fn schema_props(obj: u64, param: bool) -> Vec<AProp> needs { wmicport.Com, wmicp
             quals.push(AQual { name: "write", first: .Some(qual_text(q, "write", "false")) })
         }
         rel(q)
-        props.push(AProp { name: p.name.clone(), derivation: "", quals })
+        props.push(AProp { description: "", name: p.name.clone(), derivation: "", quals })
     }
     props
 }
@@ -109,7 +109,7 @@ fn load_schema(obj: u64, methods: bool) -> Schema needs { wmicport.Com, wmicport
         let value = qual_text(q, "Implemented", "")
         rel(q)
         let status = if value == "true" { "Implemented" } else if value == "false" { "Not Implemented" } else { "Not Found" }
-        s.methods.push(AVerb { name: text, params, derivation: status, vtype: 0 })
+        s.methods.push(AVerb { description: "", name: text, params, derivation: status, vtype: 0 })
     }
     s
 }
@@ -192,7 +192,7 @@ fn live_help(c: Command, m: Messages, store: AliasStore) -> Live needs { wmicpor
 test "a shared method parameter appears once with both directions" {
     let q: Vec<AQual> = Vec.new()
     q.push(AQual { name: "CIMTYPE", first: .Some("string") })
-    let p = AProp { name: "Name", derivation: "", quals: q }
+    let p = AProp { description: "", name: "Name", derivation: "", quals: q }
     let args = signature([p.clone()], [p.clone()])
     assert args.len() == 1
     assert parameter_text(args[0].clone()) == "[IN/OUT]Name(string)"

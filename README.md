@@ -45,11 +45,13 @@ The Blood tests live under `src/wmicport/`. The reference-backed cases are run b
 
 ## Differential against the real WMIC
 
-`pwsh tools/test-all.ps1 -Real` runs 1,010 read-only command lines through Microsoft's `WMIC.exe` (the unsupported `wmic_dlc.zip` package, installed first) and through the port, and fails on unexplained differences. See the [original baseline](docs/18-real-wmic-differential.md) and [current audit](docs/20-native-wmic.md). Stage five trusted Microsoft stylesheets with `pwsh tools/stage-ms-xsl.ps1 -Source <directory>` for format retries. The script leaves Windows unchanged. After staging, run `py -B tools/check-ms-captures.py` to run 13 Microsoft checks independently of Rust.
+`pwsh tools/test-all.ps1 -Real` runs 1,010 read-only command lines through Microsoft's `WMIC.exe` (the unsupported `wmic_dlc.zip` package, installed first) and through the port, and fails on unexplained differences. See the [original baseline](docs/18-real-wmic-differential.md) and [current audit](docs/21-provider-shell.md). Stage five trusted Microsoft stylesheets with `pwsh tools/stage-ms-xsl.ps1 -Source <directory>` for format retries. The script leaves Windows unchanged. After staging, run `py -B tools/check-ms-captures.py` to run 13 Microsoft checks independently of Rust.
 
 ## Parity audit
 
-Stage the Microsoft stylesheets first, then run `pwsh tools/test-all.ps1 -Audit -Real` with Cargo and the Windows Python 3 launcher. The [latest audit report](docs/20-native-wmic.md) describes the comparisons and known gaps. Live tests create and remove a temporary user variable and a loopback ping process. The audit also checks interactive decisions against a second temporary user variable. It does not flush DNS or change a live class.
+For an interactive session, run `& .\out\wmicport.exe shell .ref\wmic\assets '' $env:COMPUTERNAME .ref\ms-xsl` in PowerShell 7. Type `quit` to exit.
+
+For all 2,278 rows, prepare the [private paired guest results](docs/21-provider-shell.md) for the current executable. Without them the audit lists the deferred rows separately. Stage the Microsoft stylesheets first, then run `pwsh tools/test-all.ps1 -Audit -Real` with Cargo and the Windows Python 3 launcher. The [latest audit report](docs/21-provider-shell.md) describes the comparisons and known gaps. Live tests create and remove a temporary user variable and a loopback ping process. The audit also checks interactive decisions against a second temporary user variable. It does not flush DNS or change a live class.
 
 Use `/interactive:on` before a target to request confirmation. Class-level set and delete apply to the WMI schema. Use only a disposable class for write tests.
 

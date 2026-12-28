@@ -70,14 +70,14 @@ fn with_alias_view(req: RReq, c: Command, def: AliasDef) -> RReq fails { ParseEr
 fn fail_out(code: u32, msg: str) -> Live { Live { status: code, out: "", err: "${msg}\r\r\n" } }
 
 /// `line` is the command after `wmic`. `computer` is the local node name.
-pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: str) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: str, base: Settings) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
     let aliases_json = load_json("${assets}/aliases.json")?
     let store = load_aliases(aliases_json.clone())
     let c = try { parse_command(wide("wmic ${line}"), false)? } catch { e => { let o = emit_parse_error(e.clone()); return Live { status: o.status, out: o.out.clone(), err: o.err.clone() } } }
     if has_mod(c.clone(), "node") && (c.verb is .Get || c.verb is .List) && !c.help { c = resolve_node_files(c.clone()) }
     if has_mod(c.clone(), "trace") && c.has_target && c.target is .Alias && (c.help || c.verb is .Get || c.verb is .List) {
         let msgs = Messages { v: load_json("${assets}/help-en-US.json")? }
-        let o = run_command(wide("wmic ${line}"), false, store.clone(), msgs, default_settings(), wide(computer))
+        let o = run_command(wide("wmic ${line}"), false, store.clone(), msgs, base.clone(), wide(computer))
         if !o.needs_provider { return Live { status: o.status, out: o.out.clone(), err: o.err.clone() } }
     }
     if c.help {
@@ -87,7 +87,7 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
     if help_only { return fail_out(0xABE5, "Help switch required.") }
     if !c.has_target || c.verb is .Context || c.verb is .Exit {
         let msgs = Messages { v: load_json("${assets}/help-en-US.json")? }
-        let o = run_command(wide("wmic ${line}"), false, store.clone(), msgs, default_settings(), wide(computer))
+        let o = run_command(wide("wmic ${line}"), false, store.clone(), msgs, base.clone(), wide(computer))
         if !o.needs_provider { return Live { status: o.status, out: o.out.clone(), err: o.err.clone() } }
     }
     if !(c.verb is .Get || c.verb is .List) {
@@ -96,7 +96,7 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
             class_style = read_mof_style(sheets)
             if class_style == "" { return style_error() }
         }
-        return dispatch_live(c, aliases_json, store, computer, class_style, Vec.new(), Vec.new())
+        return dispatch_live(base.clone(), c, aliases_json, store, computer, class_style, Vec.new(), Vec.new())
     }
     let style = ""
     let params: Vec<str> = Vec.new()
@@ -108,6 +108,7 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
     i = 0
     for m in c.modifiers.clone() {
         if m.name == "translate" {
+            if m.raw_value.len() == 0 { return fail_out(44012, "Invalid TRANSLATE switch.") }
             let table = to_text(unquote(m.raw_value.clone())).lower()
             if table != "nocomma" && table != "basicxml" { return fail_out(0xABED, "Translate table does not exists in Alias Namespace.") }
             if last >= 0 && i.to_i64() > last { after.push(table.clone()) } else { before.push(table.clone()) }
@@ -129,7 +130,7 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
                 if key == "csv" || key == "table" || key == "list" || key == "value" { return fail_out(0xACB5, "Invalid XML content.") }
                 return style_error()
             }
-            c.modifiers[last.to_u64()].value = SwitchValue.Value { v: first.value.clone() }
+            c.modifiers[last.to_u64()].value = SwitchValue.Value { v: if file.contains(".") { first.value.clone() } else { wide(diagnostic_token(first.value.clone())) } }
             let pos = first.next
             while pos < stage.len() {
                 if stage[pos] != 58 { return style_error() }
@@ -151,8 +152,18 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
             if style == "" { return style_error() }
         }
     }
-    let result = dispatch_live(c, aliases_json, store, computer, style, params, before)
-    for table in after { result.out = translate_text(result.out.clone(), table.clone()) }
+    let timing = try { schedule(c.clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
+    let result = Live { status: 0, out: "", err: "" }
+    let n: u64 = 0
+    while n < timing.count {
+        if n > 0 && timing.seconds > 0 { Com.sleep_ms((timing.seconds * 1000).to_u32()) }
+        let item = dispatch_live(base.clone(), c.clone(), aliases_json.clone(), store.clone(), computer, style, params.clone(), before.clone())
+        for table in after.clone() { item.out = translate_text(item.out.clone(), table.clone()) }
+        n += 1
+        if item.status != 0 || n == timing.count { return item }
+        std.sys.Stdio.write_out(item.out)?
+        std.sys.Stdio.write_err_bytes(item.err)?
+    }
     result
 }
 
@@ -163,9 +174,9 @@ fn read_mof_style(sheets: str) -> str needs { std.sys.Fs } {
     style
 }
 
-fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, computer: str, style: str, params: Vec<str>, before: Vec<str>) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Stdio } {
+fn dispatch_live(base: Settings, c0: Command, aliases_json: std.json.Value, store: AliasStore, computer: str, style: str, params: Vec<str>, before: Vec<str>) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Stdio } {
     let c = c0.clone()
-    let s = try { settings_for_command(default_settings(), c.clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
+    let s = try { settings_for_command(base.clone(), c.clone())? } catch { e => { return fail_out(e.code, e.message.clone()) } }
     let session = s.clone()
     if s.explicit_role && !eq_ic(s.role.clone(), "root\\cli") {
         return Live { status: 0x8004100E, out: "", err: "ERROR:${NL}Description = Invalid namespace${NL}" }
@@ -181,17 +192,57 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
     }
     let count: u64 = 1
     if s.explicit_nodes {
-        if !(c.verb is .Get || c.verb is .List) || !s.aggregate || s.has_user || s.has_authority {
+        if !(c.verb is .Get || c.verb is .List) || s.has_user || s.has_authority {
             return fail_out(0xB7D0, "Explicit nodes require a local aggregate read.")
         }
         s = dedupe_nodes(s.clone(), wide(computer))
         for name in s.nodes.clone() {
             let key = to_text(name).lower()
-            if key != "." && key != "localhost" && key != computer.lower() && key != "127.0.0.1" && key != "::1" {
+            if key == "[]" && s.failfast {
+                return Live { status: 0x800706BA, out: "${NL}${NL}", err: "Node - ${key}${NL}ERROR:${NL}Description = The RPC server is unavailable.${NL}" }
+            }
+            if key == "0.0.0.0" && s.failfast {
+                let msg = "Node - ${key}${NL}RPC Server not available.${NL}"
+                if s.trace {
+                    match c.target.clone() {
+                        .Alias { name } => {
+                            let at = alias_find(store.clone(), name.clone())
+                            if at >= 0 {
+                                let prefix = trace_lookup(s.clone(), name.clone(), store.clone(), false)
+                                prefix.push(trace_projection(c.clone(), store.defs[at.to_u64()].clone()))
+                                msg = trace_query(s.warm, prefix, "", key, "", 0, 44003, msg, "")
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+                return Live { status: 44003, out: "${NL}${NL}", err: msg }
+            }
+            if key != "." && key != "localhost" && key != computer.lower() && key != "127.0.0.1" && key != "127.0.0.2" && key != "::1" {
                 return fail_out(0xB7D0, "Remote nodes are not supported.")
             }
         }
         count = s.nodes.len()
+        if !s.aggregate && count > 1 {
+            let combined = Live { status: 0, out: "", err: "" }
+            for name in s.nodes.clone() {
+                let single = c.clone()
+                let k: u64 = 0
+                while k < single.modifiers.len() {
+                    if single.modifiers[k].name == "node" { single.modifiers[k].value = SwitchValue.Value { v: name.clone() } }
+                    k += 1
+                }
+                // A shell can inherit /NODE without a modifier on this line.
+                let local_base = base.clone()
+                local_base.nodes = Vec.new()
+                local_base.nodes.push(name.clone())
+                let part = dispatch_live(local_base, single, aliases_json.clone(), store.clone(), computer, style, params.clone(), before.clone())
+                combined.out.push(part.out)
+                combined.err.push(part.err)
+                combined.status = part.status
+            }
+            return combined
+        }
         if count == 0 { return fail_out(0xB7D0, "Empty node list.") }
     }
     let supported = c.verb is .Assoc || c.verb is .Get || c.verb is .List || c.verb is .Call || c.verb is .Set || c.verb is .Create || c.verb is .Delete
@@ -261,10 +312,18 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
     if !plan.from_alias && c.positionals.len() != 0 { return fail_out(0x80041017, "Invalid query") }
     let ns = to_text(s.ns.clone())
     if !plan.from_alias && c.verb is .Get {
+        if plan.has_path && plan.path.lower().starts_with("\\\\${computer.lower()}\\") {
+            return Live { status: 0x80041017, out: "${NL}${NL}", err: "Node - ${computer}${NL}ERROR:${NL}Description = Invalid query${NL}" }
+        }
         let key = to_text(explicit_format(req_from_command(c.clone())) ?? Vec.new()).lower()
         let xml_class = plan.class_mode && (style != "" || key == "xml" || key == "rawxml")
         let document = try { Wmi.class_document(ns.clone(), plan.class.clone(), xml_class)? } catch {
-            WmiError.Hr { step, code } => { return Live { status: code.to_u32(), out: "", err: "ERROR:${NL}Description = ${status_msg(code.to_u32())}${NL}" } },
+            WmiError.Hr { step, code } => {
+                if plan.class_mode && code.to_u32() == 0x8004100E && key == "" {
+                    return Live { status: code.to_u32(), out: NL, err: "Node - ${computer}${NL}ERROR:${NL}Description = Invalid namespace${NL}" }
+                }
+                if s.trace { return Live { status: code.to_u32(), out: "", err: trace_path(plan.class.clone(), ns, code.to_u32()) } }
+                return Live { status: code.to_u32(), out: "", err: "ERROR:${NL}Description = ${status_msg(code.to_u32())}${NL}" } },
             _ => { return fail_out(0xACB2, "Class lookup failed.") },
         }
         if plan.class_mode {
@@ -288,7 +347,7 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
             }
         }
     }
-    if c.verb is .Call { return run_call(c.clone(), ns, plan.clone(), store.clone(), s.interactive) }
+    if c.verb is .Call { return run_call(c.clone(), ns, plan.clone(), store.clone(), s.clone(), computer) }
     if c.verb is .Set || c.verb is .Create || c.verb is .Delete { return run_write(c.clone(), ns, plan.clone(), s.interactive) }
     let source = if plan.has_path { plan.path.clone() } else { plan.class.clone() }
     let req = req_from_command(c.clone())
@@ -315,9 +374,22 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
     let system = false
     for field in projection.clone() { if to_text(field.clone()).starts_with("__") { system = true } }
     if xml && system { xml_mode = 2 }
-    let rows = try { query_local_nodes(ns.clone(), wql, xml_mode, count)? } catch {
+    let prefix = ""
+    let endpoint = computer.clone()
+    if s.trace {
+        match c.target.clone() {
+            .Alias { name } => {
+                prefix = trace_lookup(s.clone(), name.clone(), store.clone(), false)
+                prefix.push(trace_projection(c.clone(), store.defs[plan.def_idx.to_u64()].clone()))
+            },
+            _ => { prefix = trace_path(plan.class.clone(), ns, 0) },
+        }
+        if s.explicit_nodes && s.nodes.len() > 0 && to_text(s.nodes[0].clone()).starts_with("127.") { endpoint = to_text(s.nodes[0].clone()) }
+    }
+    let rows = try { query_local_nodes(ns.clone(), wql, xml_mode, count, s.impersonation)? } catch {
         WmiError.Hr { step, code } => {
             let o = render_error(req.clone(), MgmtError { code: code.to_u32(), operation: wide(if step == "ConnectServer" { "connect" } else { "query" }), message: wide(status_msg(code.to_u32())) }, node.clone())
+            if s.trace { o.stderr = trace_query(s.warm, prefix, ns, endpoint, wql.replace(",", ", "), 0, code.to_u32(), o.stderr.clone(), fmt) }
             if html { return Live { status: code.to_u32(), out: html_instances(Vec.new(), computer, fmt == "hform", system), err: o.stderr.clone() } }
             if xml {
                 let doc = command_xml(c, session, computer, stamp, components, Vec.new(), code.to_u32(), status_msg(code.to_u32()))
@@ -328,6 +400,11 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
         },
         WmiError.Bad { what } => { return fail_out(0xACB2, what.clone()) },
         WmiError.Input { code, what } => { return fail_out(code, what.clone()) },
+    }
+    let log = ""
+    if s.trace {
+        let msg = if rows.len() == 0 { "No Instance(s) Available.${NL}" } else { "" }
+        log = trace_query(s.warm, prefix, ns, endpoint, wql.replace(",", ", "), rows.len(), 0, msg, fmt)
     }
     if before.len() > 0 || fmt == "csv" || fmt == "" || fmt == "table" || fmt == "list" {
         let i: u64 = 0
@@ -347,11 +424,11 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
     if xml {
         let doc = command_xml(c, session, computer, stamp, components, rows.clone(), 0, "")
         if style != "" { return apply_style(doc, style, params, 0, "") }
-        return Live { status: 0, out: xml_view(doc, fmt == "xml"), err: if rows.len() == 0 { "No Instance(s) Available.${NL}" } else { "" } }
+        return Live { status: 0, out: xml_view(doc, fmt == "xml"), err: if s.trace { log.clone() } else if rows.len() == 0 { "No Instance(s) Available.${NL}" } else { "" } }
     }
     if html || mof {
         let text = if html { html_instances(rows.clone(), computer, fmt == "hform", system) } else { mof_instances(rows.clone(), system) }
-        return Live { status: 0, out: text, err: if rows.len() == 0 { "No Instance(s) Available.${NL}" } else { "" } }
+        return Live { status: 0, out: text, err: if s.trace { log.clone() } else if rows.len() == 0 { "No Instance(s) Available.${NL}" } else { "" } }
     }
     if rows.len() > 0 && rows[0].embedded.len() > 0 {
         let list = fmt == "list" || has_modifier(req.clone(), "value")
@@ -371,5 +448,5 @@ fn dispatch_live(c0: Command, aliases_json: std.json.Value, store: AliasStore, c
     let o = render_objects(req, to_recs(rows), node)
     if o.unsupported { return fail_out(0xB7D0, "Output format is not supported.") }
     if o.failed { return fail_out(o.code, o.message.clone()) }
-    Live { status: 0, out: o.stdout.clone(), err: o.stderr.clone() }
+    Live { status: 0, out: o.stdout.clone(), err: if s.trace { log } else { o.stderr.clone() } }
 }

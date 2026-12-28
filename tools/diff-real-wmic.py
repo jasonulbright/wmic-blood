@@ -93,6 +93,23 @@ def explicit(a):
         return m[1] + name if (xsl / name).is_file() else m[0]
     return re.sub(r'(/format:"?|,)(htable-sortby|htable|csv|mof|hform|xml)(?=["\s,:]|$)', resolve, a, flags=re.I)
 
+def native_conflict(suite, case_id, args, real_result, port_result):
+    """Only accept the two measured host differences, including exact stream layout."""
+    key = suite + '/' + case_id
+    if key == 'path-method-reference/class-schema-bad-namespace' and args == (
+            r'/namespace:\root\WmicCompatMissingNamespace class Win32_Process get'):
+        error = b'ERROR:\r\r\nDescription = Invalid namespace\r\r\n'
+        code = 0x8004100E
+        return real_result == (b'', error, code) and port_result == (
+            b'\r\r\n', b'Node - ' + host.encode() + b'\r\r\n' + error, code)
+    if key == 'rea-25-reference/p19-02' and args == 'os get Caption /format:ＣＳＶ':
+        # The DLC rejects the wide name even with .xsl. Check the local payload
+        # independently against its explicit ASCII stylesheet.
+        if real_result == (b'', b'Invalid XSL format (or) file name.\r\r\n', 44210) and port_result[2] == 0:
+            return port_result == run('"%s" os get Caption /format:csv.xsl' % real, cwd=xsl)
+    return False
+
+
 def compare(case):
     s, i, original = case
     a = localize(original)
@@ -109,6 +126,8 @@ def compare(case):
             mode = 'stylesheet'
             r = run('"%s" %s' % (real, alternate), cwd=xsl)
     kind = classify(a, r, b, mode)
+    if kind == 'different' and native_conflict(s, i, a, r, b):
+        kind = 'native-25H2-conflict'
     return dict(suite=s, id=i, args=original, mode=mode, kind=kind, real=r, blood=b)
 
 with ThreadPoolExecutor(max_workers=4) as pool:

@@ -164,16 +164,20 @@ fn list_components(c: Command, req: RReq, plan: Plan, ns: str, entry: std.json.V
     let query = "SELECT ${fields} FROM ${plan.class}"
     if plan.selector != "" { query.push(" WHERE ${plan.selector}") }
     out.push(element("RESULTANTQUERY", query))
+    let root = windows_root()
+    out.push("<FORMATS><FORMAT>")
+    out.push(element("NAME", "${root}\\system32\\wbem\\\\${fmt}.xsl"))
+    out.push("</FORMAT></FORMATS><PROPERTIES>${props}</PROPERTIES>")
+    out
+}
+
+fn windows_root() -> str needs { wmicport.Com } {
     let buf: [u16; 260] = [0; 260]
     let size = Com.windows_dir(mut buf, 260)
     let units: Vec<u16> = Vec.new()
     let i: u64 = 0
     while i < size.to_u64() && i < 260 { units.push(buf[i]); i += 1 }
-    let root = upper(to_text(units))
-    out.push("<FORMATS><FORMAT>")
-    out.push(element("NAME", "${root}\\system32\\wbem\\\\${fmt}.xsl"))
-    out.push("</FORMAT></FORMATS><PROPERTIES>${props}</PROPERTIES>")
-    out
+    to_text(units)
 }
 
 test "WMI empty tags and escaped text" {

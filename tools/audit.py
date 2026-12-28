@@ -90,11 +90,24 @@ def audit():
         record(row, case, folder, int(status), out, err)
     if buf.read():
         raise ValueError("Unexpected extra result")
+    (OUT / "inventory.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    import paired
+    if any(paired.WORK.glob("*.jsonl")):
+        for group in ("provider", "shell"):
+            targets = {r["suite"] + "/" + r["id"]: r for r in rows if r["result"] == group}
+            results = paired.compare(group)
+            if set(targets) != {r["id"] for r in results}:
+                raise ValueError("Guest cases do not match the current inventory")
+            for result in results:
+                targets[result["id"]].update(transport="native-25H2-" + group,
+                                             result=result["result"], differences=result["differences"])
+    else:
+        print("Inventory only. No paired guest data, provider and shell checks deferred.")
     (OUT / "audit.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
     for suite in sorted({r["suite"] for r in rows}):
         print(suite, dict(Counter(r["result"] for r in rows if r["suite"] == suite)))
     print(len(rows), dict(Counter(r["result"] for r in rows)))
-    if any(row["result"] == "different" for row in rows):
+    if any(row["result"] in ("different", "timeout") for row in rows):
         raise SystemExit("Microsoft capture mismatch; see out/audit.json")
 
 

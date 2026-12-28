@@ -52,11 +52,11 @@ fn resolve_node_files(c0: Command) -> Command needs { std.sys.Fs } {
     c
 }
 
-fn query_local_nodes(ns: str, wql: str, mode: u32, count: u64) -> Vec<Row> needs { wmicport.Wmi } fails { WmiError } {
-    let rows = Wmi.query(ns, wql, mode)?
+fn query_local_nodes(ns: str, wql: str, mode: u32, count: u64, impersonation: u32) -> Vec<Row> needs { wmicport.Wmi } fails { WmiError } {
+    let rows = Wmi.query(ns, wql, mode, impersonation)?
     let i: u64 = 1
     while i < count {
-        for r in Wmi.query(ns, wql, mode)? { rows.push(r.clone()) }
+        for r in Wmi.query(ns, wql, mode, impersonation)? { rows.push(r.clone()) }
         i += 1
     }
     rows

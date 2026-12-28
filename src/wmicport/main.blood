@@ -115,11 +115,17 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.I
         std.sys.Stdio.write_out(out)?
         return
     }
-    if mode == "live" || mode == "schema-help" {
+    if mode == "shell" || mode == "live" || mode == "schema-help" {
         provide { std.Unsafe } {
             provide { wmicport.Com, wmicport.Vt } {
                 provide { wmicport.Wmi.Com } {
-                    let r = try { run_live(arg(1), arg(2), arg(3), mode == "schema-help", arg(4))? } catch {
+                    let r = try {
+                        if mode == "shell" && arg(2) == "" {
+                            run_shell(arg(1), arg(3), arg(4))?
+                        } else {
+                            run_live(arg(1), arg(2), arg(3), mode == "schema-help", arg(4), default_settings())?
+                        }
+                    } catch {
                         std.sys.IoError { .. } => Live { status: 2, out: "", err: "io error\r\n" },
                         std.json.Bad { .. } => Live { status: 2, out: "", err: "json error\r\n" },
                     }
@@ -163,4 +169,48 @@ fn audit_batch(assets: str, path: str) needs { std.sys.Fs, std.sys.Stdio } fails
         std.sys.Stdio.write_out(o.out)?
         std.sys.Stdio.write_out(o.err)?
     }
+}
+
+/// Read one line at a time so confirmation prompts can consume the same input stream.
+fn run_shell(assets: str, computer: str, sheets: str) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let input = Com.std_handle(-10)
+    let state = default_settings()
+    state.interactive = true
+    let status: u32 = 0
+    while true {
+        std.sys.Stdio.write_out("wmic:${to_text(state.role.clone())}>")?
+        let chars = std.bytes.Bytes.new()
+        while true {
+            let b: u8 = 0
+            let got: u32 = 0
+            if Com.read_byte(input, mut b, 1, mut got, 0) == 0 || got == 0 {
+                if chars.len() == 0 { return Live { status: status, out: "", err: "" } }
+                break
+            }
+            if b == 10 { break }
+            if b != 13 { chars.push_byte(b) }
+        }
+        let line = try { std.bytes.to_str(chars)?.trim() } catch { _ => { return fail_out(44005, "Invalid command.") } }
+        if line == "" {
+            std.sys.Stdio.write_err_bytes("\"/?\" for help, QUIT to Exit.\r\r\n")?
+            continue
+        }
+        let result = run_live(assets, line, computer, false, sheets, state.clone())?
+        std.sys.Stdio.write_out(result.out)?
+        std.sys.Stdio.write_err_bytes(result.err)?
+        status = result.status
+        if status != 0 { continue }
+        let cmd = try { parse_command(wide(line), true)? } catch { _ => { continue } }
+        if cmd.verb is .Exit && !cmd.help { return Live { status: 0, out: "", err: "" } }
+        let next = try { settings_for_command(state.clone(), cmd.clone())? } catch { _ => { continue } }
+        if !eq_ic(next.role.clone(), "root\\cli") {
+            status = 44129
+            std.sys.Stdio.write_err_bytes("Invalid Role.\r\r\n")?
+            continue
+        }
+        if has_mod(cmd.clone(), "node") || has_mod(cmd.clone(), "namespace") || has_mod(cmd.clone(), "role") { next.warm = false }
+        if cmd.has_target && cmd.target is .Alias && !cmd.help { next.warm = true }
+        state = next
+    }
+    Live { status: status, out: "", err: "" }
 }

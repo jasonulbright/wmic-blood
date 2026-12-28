@@ -95,13 +95,14 @@ fn select_paths(ns: str, plan: Plan) -> Vec<str> needs { wmicport.Wmi } fails { 
     if plan.has_path { out.push(plan.path.clone()); return out }
     let wql = "SELECT __PATH FROM ${plan.class}"
     if plan.selector != "" { wql.push(" WHERE ${plan.selector}") }
-    for r in Wmi.query(ns, wql, 0)? {
+    for r in Wmi.query(ns, wql, 0, 3)? {
         match prop_text(r.clone(), "__PATH") { .Some(t) => { out.push(t.clone()) }, .None => {} }
     }
     out
 }
 
-pub fn run_call(c: Command, ns: str, plan: Plan, store: AliasStore, interactive: bool) -> Live needs { wmicport.Wmi, std.sys.Stdio } {
+pub fn run_call(c: Command, ns: str, plan: Plan, store: AliasStore, settings: Settings, computer: str) -> Live needs { wmicport.Wmi, std.sys.Stdio } {
+    let interactive = settings.interactive
     let requested: Vec<u16> = match c.method.clone() { .Some(m) => m.clone(), .None => { return Live { status: 44002, out: "", err: "Incomplete Command.${nls()}" } } }
     let method = to_text(requested.clone())
     let shown = method.clone()
@@ -115,13 +116,39 @@ pub fn run_call(c: Command, ns: str, plan: Plan, store: AliasStore, interactive:
             }
         }
     }
+    let raw_args = if c.raw_arguments.len() == 0 { c.arguments.clone() } else { c.raw_arguments.clone() }
+    if !plan.from_alias && raw_args.len() > 0 {
+        let schema = try { Wmi.schema(ns, plan.class.clone(), true)? } catch { e => { return werr(e.clone(), Verb.Call, plan.class.clone(), shown.clone(), "", "") } }
+        for candidate in schema.methods {
+            if eq_cli(requested.clone(), candidate.name.clone()) {
+                let valid = try { validate_named_arguments(raw_args.clone(), candidate.clone())? } catch { e => {
+                    let r = emit_resolve_error(e.clone())
+                    return Live { status: r.status, out: r.out, err: r.err }
+                } }
+                verb_def = .Some(candidate.clone())
+                break
+            }
+        }
+    }
     let info = try { Wmi.method_info(ns, plan.class.clone(), method.clone())? } catch { e => { return werr(e.clone(), Verb.Call, plan.class.clone(), shown.clone(), "", "") } }
     if !info.found {
+        if verb_def is .Some(_) { return Live { status: 0x80041002, out: "", err: "ERROR:${NL}Description = Not found${NL}" } }
         let code: u32 = if plan.from_alias { 0xABFD } else { 0xABFC }
         let msg = if plan.from_alias { "Invalid alias verb." } else { "Invalid class method." }
-        return Live { status: code, out: "", err: "${to_text(requested.clone())} - ${msg}${nls()}" }
+        return Live { status: code, out: "", err: "${diagnostic_token(requested.clone())} - ${msg}${nls()}" }
     }
-    let raw_args = if c.raw_arguments.len() == 0 { c.arguments.clone() } else { c.raw_arguments.clone() }
+    if raw_args.len() > 0 && !named_argument(raw_args[0].clone()).found {
+        match verb_def.clone() {
+            .Some(v) => {
+                let incoming = false
+                for param in v.params.clone() {
+                    if flag(param.quals.clone(), "in") || !flag(param.quals.clone(), "out") { incoming = true }
+                }
+                if !incoming { return fail_out(44518, "Verb Or Method has no input parameters.") }
+            },
+            _ => {},
+        }
+    }
     let args: Vec<Arg> = Vec.new()
     let i: u64 = 0
     for a in raw_args {
@@ -149,6 +176,7 @@ pub fn run_call(c: Command, ns: str, plan: Plan, store: AliasStore, interactive:
     if targets.len() == 0 { return Live { status: 0, out: "No Instance(s) Available.${nls()}", err: "" } }
     let out = ""
     let err = ""
+    if settings.trace { err = method_trace(c.clone(), settings.clone(), plan.clone(), ns, computer, method.clone(), store.clone()) }
     for t in targets {
         if interactive && !Wmi.confirm("Execute (${t})->${shown}() (Y/N/?)? ") { continue }
         let text = try { Wmi.invoke(ns, plan.class.clone(), t.clone(), method.clone(), args.clone())? } catch { e => {
@@ -156,6 +184,7 @@ pub fn run_call(c: Command, ns: str, plan: Plan, store: AliasStore, interactive:
             if interactive { failure.out = "" }
             return failure
         } }
+        if settings.trace { err.push(trace_invocation(t.clone(), method.clone())) }
         if !interactive { out.push("Executing (${t})->${shown}()${nls()}") }
         out.push("Method execution successful.${nls()}Out Parameters:\r\n${crlf(text)}\r\n")
         if interactive {

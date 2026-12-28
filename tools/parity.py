@@ -184,7 +184,35 @@ def interactive_cycle():
     return results[0] == results[1]
 
 
+def shell_checks():
+    prompt = b"wmic:root\\cli>"
+    nl = b"\r\r\n"
+    def transcript(data):
+        p = subprocess.run([EXE, "shell", REF / "assets", "", os.environ["COMPUTERNAME"]],
+                           input=data, capture_output=True, timeout=30)
+        return p.returncode, p.stdout, p.stderr
+
+    caption = run("os get Caption")[1]
+    context = run("/interactive:on /aggregate:off context")[1]
+    checks = [
+        (b"/node:localhost,127.0.0.1\r\n/aggregate:off\r\nos get Caption\r\nquit\r\n",
+         (0, prompt*3+caption*2+prompt, b"")),
+        (b"", (0, prompt, b"")),
+        (b"/role:root\\cli\r\n", (44129, prompt*2, b"Invalid Role."+nl)),
+        (b"/aggregate:off\r\ncontext\r\nquit\r\n", (0, prompt*2+context+prompt, b"")),
+        (b"\r\nos get Caption\r\nexit\r\nmissing\r\n",
+         (0, prompt*2+caption+prompt, b'"/?" for help, QUIT to Exit.'+nl)),
+    ]
+    for data, expected in checks:
+        if transcript(data) != expected:
+            raise RuntimeError(f"Shell regression for {data!r}")
+    if not caption or not context or run("os get Caption /every:0 /repeat:2") != (0, caption*2, b""):
+        raise RuntimeError("Repeated query regression")
+    print("Shell and bounded repeat checks 6/6")
+
+
 if __name__ == "__main__":
+    shell_checks()
     blocked = REF / "tests/fixtures/xsl/script.xsl"
     if run(f'os get Caption /format:"{blocked}"')[0] != 0xACB2:
         raise RuntimeError("Script stylesheet was not rejected")

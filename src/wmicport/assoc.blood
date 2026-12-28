@@ -82,9 +82,14 @@ fn run_assoc(c: Command, ns: str, original: Plan, computer: str, style: str) -> 
     let err = ""
     for path in paths {
         rows.push(path_row(path.clone()))
+        for m in c.modifiers.clone() {
+            if is_assoc_switch(m.name.clone()) && unquote(m.raw_value.clone()).len() == 0 {
+                return Live { status: 0x80041017, out: "${NL}${NL}", err: "Node - ${computer}${NL}ERROR:${NL}Description = Invalid query${NL}" }
+            }
+        }
         let q = assoc_query(path.clone(), c.clone(), plan.class_mode)
         let schema = plan.class_mode && style != ""
-        let found = try { Wmi.query(ns, q, if schema { 2 } else { 0 })? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
+        let found = try { Wmi.query(ns, q, if schema { 2 } else { 0 }, 3)? } catch { e => { return assoc_failure(c.clone(), e.clone(), computer) } }
         if found.len() == 0 { err.push("${path} - No Associator(s) Available.\r\r\n") }
         if schema {
             // Native WMIC projects only the source path and includes full related class definitions.

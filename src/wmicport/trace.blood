@@ -9,9 +9,9 @@ fn trace_site(call: str, line: u64, ok: bool) -> str {
 }
 
 fn trace_get(key: str, line: u64, value: str) -> str {
-    let args = if line == 314 { "0, -, 0, 0" }
-        else if line == 286 || line == 430 || line == 1221 { " 0, -,0, 0" }
-        else if line == 460 || line == 491 || line == 1943 || line == 1605 || line == 1657 { " 0,-, 0, 0" }
+    let args = if line == 794 || line == 314 || line == 1294 || line == 1339 { "0, -, 0, 0" }
+        else if line == 757 || line == 286 || line == 430 || line == 1221 { " 0, -,0, 0" }
+        else if line == 460 || line == 491 || line == 1943 || line == 1605 || line == 1657 || line == 1271 || line == 1923 { " 0,-, 0, 0" }
         else { " 0, -, 0, 0" }
     let text = trace_site("IWbemClassObject::Get(L\"${key}\",${args})", line, true)
     text.push("Result:  ${value}\r\n\r\n")
@@ -34,11 +34,18 @@ fn trace_connection(ns: str, locale: str, localised: bool) -> str {
 }
 
 fn alias_trace(s: Settings, name: Vec<u16>, store: AliasStore) -> str {
+    trace_lookup(s, name, store, true)
+}
+
+fn trace_lookup(s: Settings, name: Vec<u16>, store: AliasStore, help: bool) -> str {
     if !s.trace { return "" }
     let ns = to_text(s.role.clone())
     let locale = to_text(s.locale.clone())
-    let text = trace_connection(ns, locale, false)
-    text.push(trace_connection("${ns}\\${locale}", locale, true))
+    let text = ""
+    if !s.warm {
+        text = trace_connection(ns, locale, false)
+        text.push(trace_connection("${ns}\\${locale}", locale, true))
+    }
     let at = alias_find(store.clone(), name.clone())
     let requested = to_text(name)
     text.push(trace_object("MSFT_CliAlias.FriendlyName='${requested}'", 239, at >= 0))
@@ -54,11 +61,12 @@ fn alias_trace(s: Settings, name: Vec<u16>, store: AliasStore) -> str {
     text.push(trace_get("Locale", 460, a.locale.clone()))
     text.push(trace_get("User", 491, "<null>"))
     text.push(trace_get("Password", 524, "<null>"))
-    text.push(trace_get("Server", 556, a.server.clone()))
+    if !s.warm { text.push(trace_get("Server", 556, a.server.clone())) }
     text.push(trace_get("Authority", 587, "<null>"))
     text.push(trace_get("__RELPATH", 1943, "MSFT_CliAlias.FriendlyName=\"${id}\""))
     text.push(trace_object("MSFT_LocalizablePropertyValue.ObjectLocator=\"\",PropertyName=\"Description\",RelPath=\"MSFT_CliAlias.FriendlyName=\\\"${id}\\\"\"", 2610, true))
     text.push(trace_get("Text", 2621, "<Array>"))
+    if !help { return text }
     let path = "MSFT_CliAlias.FriendlyName='${id}'"
     text.push(trace_object(path, 2966, true))
     text.push(trace_get("Verbs", 2977, "<Array>"))
@@ -75,5 +83,156 @@ fn alias_trace(s: Settings, name: Vec<u16>, store: AliasStore) -> str {
     }
     text.push(trace_object(path, 1210, true))
     text.push(trace_get("Formats", 1221, "<Array>"))
+    text
+}
+
+fn trace_line(engine: str, line: u64, call: str, success: bool) -> str {
+    let out = trace_site(call, line, success).replace("cmdalias.cpp", "${engine}engine.cpp")
+    out.push("\r\n")
+    out
+}
+
+fn trace_projection(c: Command, a: AliasDef) -> str {
+    let alias = match c.target.clone() { .Alias { name } => to_text(name.clone()), _ => a.friendly.clone() }
+    let path = "MSFT_CliAlias.FriendlyName='${alias}'"
+    let list = c.verb is .List
+    let out = trace_object(path, if list { 1210 } else { 1593 }, true)
+    out.push(trace_get("Formats", if list { 1221 } else { 1605 }, "<Array>"))
+    let wanted = c.view.clone() ?? wide("FULL")
+    for fmt in a.formats {
+        out.push(trace_get("Name", if list { 1271 } else { 1657 }, fmt.name.clone()))
+        if !eq_cli(wanted.clone(), fmt.name.clone()) { continue }
+        if list { out.push(trace_get("Format", 1294, fmt.kind.clone())) }
+        out.push(trace_get("Properties", if list { 1339 } else { 1694 }, "<Array>"))
+        for p in fmt.props {
+            out.push(trace_get("Name", if list { 1398 } else { 1751 }, p.name.clone()))
+            out.push(trace_get("Derivation", if list { 1414 } else { 1767 }, p.derivation.clone()))
+            if !list {
+                for field in c.properties.clone() {
+                    if eq_ic(field.clone(), p.name.clone()) {
+                        out.push(trace_get("Description", 1923, p.description.clone()))
+                        out.push(trace_get("Qualifiers", 2710, "<null>"))
+                    }
+                }
+            }
+        }
+        break
+    }
+    out
+}
+
+fn trace_style(fmt: str) -> str needs { wmicport.Com } {
+    let file = "\\texttable.xsl"
+    if fmt == "csv" { file = "en-US\\csv.xsl" }
+    if fmt == "value" || fmt == "list" { file = "\\textvaluelist.xsl" }
+    if fmt == "rawxml" { file = "\\rawxml.xsl" }
+    let out = trace_line("format", 197, "CoCreateInstance(CLSID_FreeThreadedDOMDocument60, NULL, CLSCTX_INPROC_SERVER, IID_IXMLDOMDocument2, -)", true)
+    out.push(trace_line("format", 228, "IXMLDOMDocument::loadXML(-, -)", true))
+    out.push(trace_line("format", 3240, "CoCreateInstance(CLSID_XSLTemplate60, NULL, CLSCTX_SERVER, IID_IXSLTemplate, -)", true))
+    out.push(trace_line("format", 3263, "CoCreateInstance(CLSID_FreeThreadedDOMDocument60, NULL, CLSCTX_SERVER,IID_IXMLDOMDocument2, -)", true))
+    out.push(trace_line("format", 3275, "IXSLDOMDocument2::put_async(VARIANT_FALSE)", true))
+    out.push(trace_line("format", 3290, "IXSLDOMDocument2::setProperty(VARIANT_TRUE)", true))
+    out.push(trace_line("format", 3305, "IXSLDOMDocument2::load(L\"${windows_root()}\\system32\\wbem\\${file}\", -)", true))
+    out.push(trace_line("format", 3319, "IXSTemplate::putref_stylesheet(-)", true))
+    out.push(trace_line("format", 3331, "IXSTemplate::createProcessor(-)", true))
+    out.push(trace_line("format", 3368, "IXSProcessor::put_input(-)", true))
+    out.push(trace_line("format", 3409, "IXSProcessor::tranform(-)", true))
+    out.push(trace_line("format", 3449, "IXSProcessor::get_output(-)", true))
+    out
+}
+
+fn trace_error(code: u32, description: str) -> str {
+    "ERROR:${NL}Code = 0x${hex32(code).lower()}${NL}Description = ${description}${NL}Facility = WMI${NL}"
+}
+
+fn trace_path(name: str, ns: str, code: u32) -> str {
+    let out = trace_line("parser", 4244, "IWbemLocator::ConnectServer(L\"${ns}\", NULL, NULL, L\"ms_409\", 0L, L\"<null>\", NULL, -)", code != 0x8004100E)
+    if code == 0x8004100E {
+        out.push(trace_error(code, "The namespace specified could not be found."))
+        return out
+    }
+    out.push(trace_line("parser", 4281, "CoSetProxyBlanket(-, RPC_C_AUTHN_DEFAULT, RPC_C_AUTHZ_NONE, NULL, 6,   3, -, EOAC_NONE)", true))
+    out.push(trace_line("parser", 3865, "IWbemServices::GetObject(L\"${name}\", WBEM_FLAG_USE_AMENDED_QUALIFIERS, 0, NULL, -, -)", code != 0x80041002))
+    if code == 0x80041002 {
+        out.push(trace_error(code, "The object could not be found."))
+    } else {
+        out.push(trace_line("parser", 3877, "IWbemClassObject::GetNames(NULL, WBEM_FLAG_ALWAYS | WBEM_FLAG_NONSYSTEM_ONLY, NULL, -)", true))
+    }
+    out
+}
+
+fn trace_query(warm: bool, prefix: str, ns: str, node: str, wql: str, count: u64, code: u32, error: str, fmt: str) -> str needs { wmicport.Com } {
+    let out = prefix.clone()
+    if !warm { out.push(trace_line("exec", 2787, "CoCreateInstance(CLSID_WbemObjectTextSrc, NULL,CLSCTX_INPROC_SERVER, IID_IWbemObjectTextSrc, -)", true)) }
+    if code != 44003 {
+        out.push(trace_line("exec", 2697, "IWbemLocator::ConnectServer(L\"\\\\${node}\\${ns}\", L\"<null>\", *, L\"ms_409\", 0L, L\"<null>\", NULL, -)", true))
+        out.push(trace_line("exec", 2740, "CoSetProxyBlanket(-, RPC_C_AUTHN_DEFAULT, RPC_C_AUTHZ_NONE,NULL, 6,   3, -, EOAC_NONE)", true))
+        if !warm { out.push(trace_line("exec", 2838, "CoCreateInstanceEx(CLSID_WbemContext, NULL,CLSCTX_INPROC_SERVER, 0, 1, -)", true)) }
+        out.push(trace_line("exec", 319, "IWbemServices::ExecQuery(L\"WQL\", L\"${wql}\", 0, NULL, -)", true))
+        out.push(trace_line("exec", 338, "IWbemContext::SetValue(L\"ExcludeSystemProperties\",0, -)", true))
+        out.push(trace_line("exec", 385, "CoSetProxyBlanket(-, RPC_C_AUTHN_DEFAULT,RPC_C_AUTHZ_NONE, NULL, 6,   3, -, EOAC_NONE)", true))
+        let next = "IEnumWbemClassObject->Next(WBEM_INFINITE, 1, -, -)"
+        out.push(trace_line("exec", 454, next, code == 0))
+        let i: u64 = 0
+        while i < count {
+            out.push(trace_line("exec", 473, "IWbemObjectTextSrc::GetText(0, -, WMI_OBJECT_TEXT_CIM_DTD_2_0, -, -)", true))
+            out.push(trace_line("exec", 530, next, true))
+            i += 1
+        }
+    }
+    if code == 0x80041017 {
+        out.push("Node - ${node}${NL}")
+        out.push(trace_error(code, "The query was not syntactically valid."))
+    } else { out.push(error) }
+    out.push(trace_style(fmt))
+    out
+}
+
+fn method_trace(c: Command, s: Settings, plan: Plan, ns: str, computer: str, method: str, store: AliasStore) -> str {
+    let text = ""
+    if plan.from_alias {
+        let name = match c.target.clone() { .Alias { name } => name.clone(), _ => Vec.new() }
+        text = trace_lookup(s, name.clone(), store.clone(), false)
+        text.push(trace_object("MSFT_CliAlias.FriendlyName='${to_text(name)}'", 682, true))
+        text.push(trace_get("Verbs", 708, "<Array>"))
+        for verb in store.defs[plan.def_idx.to_u64()].verbs.clone() {
+            text.push(trace_get("Name", 757, verb.name.clone()))
+            if verb.name.lower() != method.lower() { continue }
+            text.push(trace_get("Description", 1923, verb.description.clone()))
+            text.push(trace_get("Parameters", 794, "<Array>"))
+            text.push(trace_get("VerbType", 812, "<null>"))
+            text.push(trace_get("Derivation", 838, verb.derivation.clone()))
+            for p in verb.params.clone() {
+                text.push(trace_get("ParaId", 902, p.para_id.clone()))
+                text.push(trace_get("Type", 917, p.ty.clone() ?? "<null>"))
+                text.push(trace_get("Default", 933, "<null>"))
+                text.push(trace_get("Qualifiers", 2710, "<Array>"))
+                for q in p.quals.clone() {
+                    text.push(trace_get("Name", 2762, q.name.clone()))
+                    text.push(trace_get("QualifierValue", 2776, "<Array>"))
+                }
+            }
+            break
+        }
+    } else {
+        text.push(trace_line("parser", 4244, "IWbemLocator::ConnectServer(L\"${ns}\", NULL, NULL, L\"ms_409\", 0L, L\"<null>\", NULL, -)", true))
+        text.push(trace_line("parser", 4281, "CoSetProxyBlanket(-, RPC_C_AUTHN_DEFAULT, RPC_C_AUTHZ_NONE, NULL, 6,   3, -, EOAC_NONE)", true))
+        text.push(trace_line("parser", 4345, "IWbemClassObject::GetNames(NULL, WBEM_FLAG_ALWAYS | WBEM_FLAG_NONSYSTEM_ONLY, NULL, -)", true))
+    }
+    text.push(trace_line("exec", 2697, "IWbemLocator::ConnectServer(L\"\\\\${computer}\\${ns}\", L\"<null>\", *, L\"ms_409\", 0L, L\"<null>\", NULL, -)", true))
+    text.push(trace_line("exec", 2740, "CoSetProxyBlanket(-, RPC_C_AUTHN_DEFAULT, RPC_C_AUTHZ_NONE,NULL, 6,   3, -, EOAC_NONE)", true))
+    text.push(trace_line("exec", 690, "IWbemServices::GetObject(L\"${plan.class}\", 0, NULL, -)", true))
+    text.push(trace_line("exec", 705, "IWbemClassObject::GetMethod(L\"${method}\", 0, -, -)", true))
+    let q = "SELECT * FROM ${plan.class}"
+    if plan.selector != "" { q.push(" WHERE ${plan.selector}") }
+    text.push(trace_line("exec", 4927, "IWbemServices::ExecQuery(L\"WQL\", L\"${q}\", 0, NULL, -)", true))
+    text.push(trace_line("exec", 4972, "CoSetProxyBlanket(-, RPC_C_AUTHN_DEFAULT, RPC_C_AUTHZ_NONE, NULL, 6,   3, -, EOAC_NONE)", true))
+    text
+}
+
+fn trace_invocation(path: str, method: str) -> str {
+    let text = trace_get("__PATH", 4994, path).replace("cmdalias.cpp", "execengine.cpp")
+    text.push(trace_line("exec", 2991, "IWbemServices::ExecMethod(L\"${path}\", L\"${method}\", 0, NULL, -, -, NULL)", true))
+    text.push(trace_line("exec", 3057, "IWbemClassObject->GetObjectText(0, -)", true))
     text
 }

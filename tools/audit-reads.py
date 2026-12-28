@@ -37,3 +37,5 @@ if __name__ == "__main__":
         print(Counter((r[field], bool(r["differences"])) for r in rows))
     print("Exact", sum(r["raw_match"] for r in rows), "of", len(rows))
     print("After normalizing XML STARTTIME", sum(not r["differences"] for r in rows), "of", len(rows))
+    if any(row["differences"] for row in rows):
+        raise SystemExit("Review secondary read differences against native WMIC in out/reads.json")

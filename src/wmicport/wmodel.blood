@@ -35,7 +35,7 @@ pub service wmicport.Wmi {
     fn confirm(prompt: str) -> bool;
     fn validate(ns: str, class: str, method: str, args: Vec<Arg>) -> bool fails { WmiError };
     fn object(ns: str, path: str) -> Row fails { WmiError };
-    fn query(ns: str, wql: str, xml_mode: u32) -> Vec<Row> fails { WmiError };
+    fn query(ns: str, wql: str, xml_mode: u32, impersonation: u32) -> Vec<Row> fails { WmiError };
     fn call(ns: str, path: str, method: str) -> Row fails { WmiError };
     /// Whether `class` has `method`, and whether it is static.
     fn method_info(ns: str, class: str, method: str) -> MethodInfo fails { WmiError };
@@ -132,9 +132,10 @@ pub layer wmicport.Wmi.Fake: wmicport.Wmi {
         props.push(WProp { name: "__PATH", cim: 8, value: Value.Text { v: path.clone() } })
         Row { props, xml: "", embedded: Vec.new() }
     }
-    fn query(ns: str, wql: str, xml_mode: u32) -> Vec<Row> fails { WmiError } {
+    fn query(ns: str, wql: str, xml_mode: u32, impersonation: u32) -> Vec<Row> fails { WmiError } {
         let _ = ns
         let _ = xml_mode
+        let _ = impersonation
         if wql.contains("Nope") {
             fail WmiError.Hr { step: "Next", code: -2147217392 }
         }

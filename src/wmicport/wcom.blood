@@ -27,6 +27,7 @@ pub extern service wmicport.Com {
     fn variant_clear(mut v: Variant) -> i32 = "VariantClear";
     fn windows_dir(@ptr mut buf: [u16], size: u32) -> u32 = "GetWindowsDirectoryW";
     fn local_time(mut time: ClockFields) = "GetLocalTime";
+    fn sleep_ms(ms: u32) = "Sleep";
     fn std_handle(which: i32) -> u64 = "GetStdHandle";
     fn read_byte(handle: u64, mut data: u8, count: u32, mut got: u32, overlapped: u64) -> i32 = "ReadFile";
     fn system_dir(@ptr mut buf: [u16], size: u32) -> u32 = "GetSystemDirectoryW";
@@ -574,9 +575,16 @@ pub layer wmicport.Wmi.Com: wmicport.Wmi needs { wmicport.Com, wmicport.Vt, std.
         r
     }
 
-    fn query(ns: str, wql: str, xml_mode: u32) -> Vec<Row> fails { WmiError } {
+    fn query(ns: str, wql: str, xml_mode: u32, impersonation: u32) -> Vec<Row> fails { WmiError } {
         let service = connect(ns)?
         let svc = Iface.raw(service)
+        if impersonation != 3 {
+            let level = Com.co_set_proxy_blanket(svc, 10, 0, 0, 3, impersonation, 0, 0)
+            if level < 0 {
+                Iface.release(move service)
+                fail WmiError.Hr { step: "CoSetProxyBlanket", code: level }
+            }
+        }
         let lang = bstr_new("WQL")
         let q = bstr_new(wql)
         let rows: u64 = 0
@@ -589,6 +597,14 @@ pub layer wmicport.Wmi.Com: wmicport.Wmi needs { wmicport.Com, wmicport.Vt, std.
             fail WmiError.Hr { step: "ExecQuery", code: hr }
         }
         let enumerator = Iface.wrap(rows)
+        if impersonation != 3 {
+            let level = Com.co_set_proxy_blanket(rows, 10, 0, 0, 3, impersonation, 0, 0)
+            if level < 0 {
+                Iface.release(move enumerator)
+                Iface.release(move service)
+                fail WmiError.Hr { step: "CoSetProxyBlanket", code: level }
+            }
+        }
         let out: Vec<Row> = Vec.new()
         loop (n: u64 = 0) {
             let obj: u64 = 0
