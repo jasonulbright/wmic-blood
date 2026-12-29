@@ -104,6 +104,7 @@ pub fn read_input_line() -> InputLine needs { wmicport.Com } {
         }
         received = true
         if b == 26 { last = true; break }
+        if b == 13 && bytes.len() + 1 >= 4093 { bytes.push(13); break }
         if b == 13 {
             let c: u8 = 0
             let got: u32 = 0

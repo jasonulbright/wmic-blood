@@ -131,8 +131,8 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.I
                         std.sys.IoError { .. } => Live { status: 2, out: "", err: "io error\r\n" },
                         std.json.Bad { .. } => Live { status: 2, out: "", err: "json error\r\n" },
                     }
-                    let _ = text_out(r.out)
-                    let _ = text_err(r.err)
+                    let wrote = text_out(r.out) && text_err(r.err)
+                    if !wrote && r.status == 0 { Com.exit_process(0x8007001D) }
                     if r.status != 0 { Com.exit_process(r.status) }
                 }
             }
