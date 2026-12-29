@@ -546,6 +546,10 @@ pub layer wmicport.Wmi.Com: wmicport.Wmi needs { wmicport.Com, wmicport.Vt, std.
         true
     }
 
+    fn write_result(message: str) -> bool {
+        try { std.sys.Stdio.write_out(message)? } catch { _ => { return false } }
+        true
+    }
     fn confirm(prompt: str) -> bool {
         let input = Com.std_handle(-10)
         while true {

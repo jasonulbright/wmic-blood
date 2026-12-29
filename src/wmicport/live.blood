@@ -156,7 +156,7 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
     let result = Live { status: 0, out: "", err: "" }
     let n: u64 = 0
     while n < timing.count {
-        if n > 0 && timing.seconds > 0 { Com.sleep_ms((timing.seconds * 1000).to_u32()) }
+        if n > 0 && timing.seconds > 0 { Com.sleep_ms(interval_ms(timing.seconds)) }
         let item = dispatch_live(base.clone(), c.clone(), aliases_json.clone(), store.clone(), computer, style, params.clone(), before.clone())
         for table in after.clone() { item.out = translate_text(item.out.clone(), table.clone()) }
         n += 1

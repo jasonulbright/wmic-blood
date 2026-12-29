@@ -245,7 +245,11 @@ pub fn run_write(c: Command, ns: str, plan: Plan, interactive: bool) -> Live nee
         let done = try {
             if verb is .Delete { Wmi.delete_instance(ns, if plan.class_mode { plan.class.clone() } else { p.clone() }, plan.class_mode)? } else { Wmi.put_instance(ns, plan.class.clone(), p.clone(), false, plan.class_mode, args.clone())? }
         } catch { e => { return werr(e.clone(), verb.clone(), p.clone(), "", out.clone(), "") } }
-        out.push(op_done(verb.clone(), p.clone(), interactive))
+        let message = op_done(verb.clone(), p.clone(), interactive)
+        if interactive {
+            // The previous result must be visible while the next prompt waits.
+            if !Wmi.write_result(message) { return fail_out(0x8007001D, "Output failed") }
+        } else { out.push(message) }
     }
     Live { status: 0, out: out, err: "" }
 }
@@ -259,5 +263,16 @@ test "class operations use a single schema target" {
             assert r.status == 0
             assert r.out == op_done(c.verb.clone(), "Fake", false)
         }
+    }
+}
+
+test "interactive output failure stops before a third confirmation" {
+    provide { wmicport.Wmi.Fake } {
+        let plan = Plan { class: "WriteProbe", class_mode: false, has_path: false, path: "", selector: "", from_alias: false, def_idx: -1 }
+        let c = try { parse_command(wide("wmic path WriteProbe delete"), false)? } catch { _ => { assert false; return } }
+        let r = run_write(c, "", plan, true)
+        assert r.status == 0x8007001D
+        assert r.err == "Output failed\r\r\n"
+        assert r.out == ""
     }
 }

@@ -51,7 +51,7 @@ The Blood tests live under `src/wmicport/`. The reference-backed cases are run b
 
 For an interactive session, run `& .\out\wmicport.exe shell .ref\wmic\assets '' $env:COMPUTERNAME .ref\ms-xsl` in PowerShell 7. Type `quit` to exit.
 
-For all 2,278 rows, prepare the [private paired guest results](docs/21-provider-shell.md) for the current executable. Without them the audit lists the deferred rows separately. Stage the Microsoft stylesheets first, then run `pwsh tools/test-all.ps1 -Audit -Real` with Cargo and the Windows Python 3 launcher. The [latest audit report](docs/21-provider-shell.md) describes the comparisons and known gaps. Live tests create and remove a temporary user variable and a loopback ping process. The audit also checks interactive decisions against a second temporary user variable. It does not flush DNS or change a live class.
+For the full suite, collect [native timing results](docs/22-native-timing.md) first. For all 2,278 rows, prepare the [private paired guest results](docs/21-provider-shell.md) for the current executable. Without them the audit lists the deferred rows separately. Stage the Microsoft stylesheets first, then run `pwsh tools/test-all.ps1 -Audit -Real` with Cargo and the Windows Python 3 launcher. The [latest audit report](docs/21-provider-shell.md) describes the comparisons and known gaps. Live tests create and remove a temporary user variable and a loopback ping process. The audit also checks interactive decisions against a second temporary user variable. It does not flush DNS or change a live class.
 
 Use `/interactive:on` before a target to request confirmation. Class-level set and delete apply to the WMI schema. Use only a disposable class for write tests.
 

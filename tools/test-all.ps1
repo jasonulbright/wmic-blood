@@ -34,7 +34,17 @@ if ($LASTEXITCODE -ne 0) { throw 'Live comparison failed' }
 if ($Audit) {
     & cargo build --locked --manifest-path "$ref\Cargo.toml"
     if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
-    foreach ($script in 'parity.py', 'audit.py', 'audit-reads.py') {
+    $scripts = @('parity.py', 'audit.py', 'audit-reads.py')
+    $nativeTiming = Test-Path -LiteralPath "$root/.ref/paired/native-timing.json"
+    $bloodTiming = Test-Path -LiteralPath "$root/.ref/paired/blood-timing.json"
+    if ($nativeTiming -and $bloodTiming) {
+        $scripts += 'check-timing.py'
+    } elseif ($nativeTiming -or $bloodTiming) {
+        throw 'Incomplete timing pair. See docs/22-native-timing.md.'
+    } else {
+        'Native timing checks deferred. See docs/22-native-timing.md.'
+    }
+    foreach ($script in $scripts) {
         & py -B "$PSScriptRoot\$script"
         if ($LASTEXITCODE -ne 0) { throw "$script failed" }
     }
