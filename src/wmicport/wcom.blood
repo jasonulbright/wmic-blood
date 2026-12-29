@@ -25,10 +25,20 @@ pub extern service wmicport.Com {
     fn sa_put_ptr(psa: u64, mut index: i32, data: u64) -> i32 = "SafeArrayPutElement";
     fn sa_destroy(psa: u64) -> i32 = "SafeArrayDestroy";
     fn variant_clear(mut v: Variant) -> i32 = "VariantClear";
+    fn variant_change_type(mut dst: Variant, mut src: Variant, flags: u16, vt: u16) -> i32 = "VariantChangeType";
     fn windows_dir(@ptr mut buf: [u16], size: u32) -> u32 = "GetWindowsDirectoryW";
     fn local_time(mut time: ClockFields) = "GetLocalTime";
     fn sleep_ms(ms: u32) = "Sleep";
     fn std_handle(which: i32) -> u64 = "GetStdHandle";
+    fn get_oem_cp() -> u32 = "GetOEMCP";
+    fn reg_get(key: u64, @ptr sub: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut data: [u16], mut size: u32) -> i32 = "RegGetValueW";
+    fn get_acp() -> u32 = "GetACP";
+    fn console_mode(handle: u64, mut mode: u32) -> i32 = "GetConsoleMode";
+    fn write_console(handle: u64, @ptr data: [u16], count: u32, mut written: u32, reserved: u64) -> i32 = "WriteConsoleW";
+    fn read_console(handle: u64, @ptr mut data: [u16], count: u32, mut got: u32, control: u64) -> i32 = "ReadConsoleW";
+    fn write_file(handle: u64, @ptr data: [u8], count: u32, mut written: u32, overlapped: u64) -> i32 = "WriteFile";
+    fn wide_to_multi(cp: u32, flags: u32, @ptr wide: [u16], wide_count: i32, @ptr mut out: [u8], out_count: i32, default_char: u64, used: u64) -> i32 = "WideCharToMultiByte";
+    fn multi_to_wide(cp: u32, flags: u32, @ptr data: [u8], count: i32, @ptr mut out: [u16], out_count: i32) -> i32 = "MultiByteToWideChar";
     fn read_byte(handle: u64, mut data: u8, count: u32, mut got: u32, overlapped: u64) -> i32 = "ReadFile";
     fn system_dir(@ptr mut buf: [u16], size: u32) -> u32 = "GetSystemDirectoryW";
     fn spawn_wait(mode: i32, @ptr path: [u16], @ptr name: [u16], @ptr option: [u16], end: u64) -> i64 = "_wspawnl";
@@ -283,10 +293,19 @@ fn scalar_variant(cim: u32, t: str) -> VOut needs { wmicport.Com } {
     let value = t
     if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) { value = t[1..t.len() - 1] }
     let ty = cim & 0xFFF
-    if ty == 4 || ty == 5 {
-        let real = try { std.num.parse_f64(value)? } catch { _ => { return bad_variant() } }
-        let bits = if ty == 4 { real.to_f32().to_bits().to_u64() } else { real.to_bits() }
-        return VOut { ok: true, v: Variant { vt: ty.to_u16(), r1: 0, r2: 0, r3: 0, data: bits, extra: 0 } }
+    if coerced_vt(ty) != 0 {
+        // WMIC hands the text to OLE Automation, so OLE decides what a number or a boolean may look like.
+        let c = coerce_text(ty, value)
+        if c.hr < 0 { return bad_variant() }
+        let v = c.v
+        let n = (v.data & 0xFFFFFFFF).to_i64()
+        let signed = if n >= 2147483648 { n - 4294967296 } else { n }
+        let low = (v.data & 0xFFFF).to_i64()
+        let small = if low >= 32768 { low - 65536 } else { low }
+        if ty == 16 && (small < -128 || small > 127) { return bad_variant() }
+        if ty == 18 && (signed < 0 || signed > 65535) { return bad_variant() }
+        if ty == 19 && signed < 0 { return bad_variant() }
+        return VOut { ok: true, v: v }
     }
     if ty == 103 {
         let w = wide(value)
@@ -296,12 +315,6 @@ fn scalar_variant(cim: u32, t: str) -> VOut needs { wmicport.Com } {
     if ty == 8 || ty == 101 || ty == 102 {
         return VOut { ok: true, v: Variant { vt: 8, r1: 0, r2: 0, r3: 0, data: bstr_new(value), extra: 0 } }
     }
-    if ty == 11 {
-        let l = value.lower()
-        if l == "true" { return VOut { ok: true, v: Variant { vt: 11, r1: 0, r2: 0, r3: 0, data: 0xFFFF, extra: 0 } } }
-        if l == "false" { return VOut { ok: true, v: Variant { vt: 11, r1: 0, r2: 0, r3: 0, data: 0, extra: 0 } } }
-        return bad_variant()
-    }
     if ty == 21 {
         let u = parse_uint(value)
         match u { .Some(n) => { return VOut { ok: true, v: Variant { vt: 8, r1: 0, r2: 0, r3: 0, data: bstr_new("${n}"), extra: 0 } } }, .None => { return bad_variant() } }
@@ -309,19 +322,58 @@ fn scalar_variant(cim: u32, t: str) -> VOut needs { wmicport.Com } {
     let parsed = parse_int(value)
     let n: i64 = match parsed { .Some(x) => x, .None => { return bad_variant() } }
     if ty == 20 { return VOut { ok: true, v: Variant { vt: 8, r1: 0, r2: 0, r3: 0, data: bstr_new("${n}"), extra: 0 } } }
-    if ty == 2 { return int_variant(2, n, -32768, 32767) }
-    if ty == 16 { return int_variant(2, n, -128, 127) }
-    if ty == 3 { return int_variant(3, n, -2147483648, 2147483647) }
-    if ty == 17 { return int_variant(17, n, 0, 255) }
-    if ty == 18 { return int_variant(3, n, 0, 65535) }
-    if ty == 19 { return int_variant(3, n, 0, 4294967295) }
     bad_variant()
+}
+
+/// The VARIANT type that OLE Automation converts the argument text to, or 0 for types that WMI parses itself.
+fn coerced_vt(ty: u32) -> u16 {
+    if ty == 2 || ty == 16 { 2 }
+    else if ty == 3 || ty == 18 || ty == 19 { 3 }
+    else if ty == 4 || ty == 5 || ty == 11 || ty == 17 { ty.to_u16() }
+    else { 0 }
+}
+
+pub struct Coerced { hr: i32, v: Variant }
+
+fn coerce_text(ty: u32, value: str) -> Coerced needs { wmicport.Com } {
+    let src = Variant { vt: 8, r1: 0, r2: 0, r3: 0, data: bstr_new(value), extra: 0 }
+    let dst = Variant { vt: 0, r1: 0, r2: 0, r3: 0, data: 0, extra: 0 }
+    let hr = Com.variant_change_type(mut dst, mut src, 0, coerced_vt(ty))
+    let _ = Com.variant_clear(mut src)
+    Coerced { hr: hr, v: dst }
+}
+
+fn unquoted(t: str) -> str {
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) { return "${t[1..t.len() - 1]}" }
+    t.clone()
+}
+
+/// The OLE error that rejects `raw` for a property of CIM type `cim`, or 0 when OLE accepts it.
+fn coercion_error(cim: u32, raw: str) -> i32 needs { wmicport.Com } {
+    if (cim & 0x2000) != 0 { return 0 }
+    let ty = cim & 0xFFF
+    if coerced_vt(ty) == 0 { return 0 }
+    let t = raw.trim()
+    let value = t
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) { value = t[1..t.len() - 1] }
+    let c = coerce_text(ty, value)
+    let v = c.v
+    let _ = Com.variant_clear(mut v)
+    if c.hr < 0 { c.hr } else { 0 }
 }
 
 pub struct PutRes { hr: i32, name: str }
 
+/// Where the arguments go. WMIC binds an object value differently for each: a method input or a new instance ignores
+/// it, and an update fails with an OLE type mismatch (checked on 25H2 build 26200.6584).
+fn mode_call() -> u32 { 0 }
+fn mode_create() -> u32 { 1 }
+fn mode_set() -> u32 { 2 }
+
+fn hr_disp_mismatch() -> i32 { -2147352571 }
+
 /// Puts each argument into `obj`, typed by the CIM type that the object reports for that name.
-fn put_args(obj: u64, args: Vec<Arg>, check_only: bool) -> PutRes needs { wmicport.Com, wmicport.Vt, std.Unsafe } {
+fn put_args(obj: u64, args: Vec<Arg>, check_only: bool, mode: u32) -> PutRes needs { wmicport.Com, wmicport.Vt, std.Unsafe } {
     for a in args {
         let w = wwide(a.name.clone())
         let cur = Variant { vt: 0, r1: 0, r2: 0, r3: 0, data: 0, extra: 0 }
@@ -329,8 +381,23 @@ fn put_args(obj: u64, args: Vec<Arg>, check_only: bool) -> PutRes needs { wmicpo
         let hr = Vt.get(slot(obj, 4), obj, w, 0, mut cur, mut cim, 0)
         if hr < 0 { return PutRes { hr: hr, name: a.name.clone() } }
         let _ = Com.variant_clear(mut cur)
-        let mv = make_variant(cim, a.text.clone())
-        if !mv.ok { return PutRes { hr: hr_type_mismatch(), name: a.name.clone() } }
+        let text = a.text.clone()
+        if (cim & 0xFFF) == 13 {
+            // WMIC still calls Put for the object, with no object in it (the trace shows the call).
+            if mode != mode_set() { text = "null" }
+            else if text.trim().lower() != "null" { return PutRes { hr: hr_disp_mismatch(), name: a.name.clone() } }
+        }
+        if mode == mode_call() && (cim & 0x2000) == 0 && coerced_vt(cim & 0xFFF) != 0 && (cim & 0xFFF) != 11 {
+            // A numeric method input: an empty value is left unset and null is no number (checked on 25H2 26200.6584).
+            let shown = unquoted(text.trim())
+            if shown == "" { continue }
+            if text.trim().lower() == "null" { return PutRes { hr: hr_disp_mismatch(), name: a.name.clone() } }
+        }
+        let mv = make_variant(cim, text.clone())
+        if !mv.ok {
+            let code = coercion_error(cim, text.clone())
+            return PutRes { hr: if code < 0 { code } else { hr_type_mismatch() }, name: a.name.clone() }
+        }
         let v = mv.v
         if check_only { let _ = Com.variant_clear(mut v); continue }
         let hr2 = Vt.put(slot(obj, 5), obj, w, 0, mut v, 0)
@@ -340,9 +407,11 @@ fn put_args(obj: u64, args: Vec<Arg>, check_only: bool) -> PutRes needs { wmicpo
     PutRes { hr: 0, name: "" }
 }
 
-fn put_error(pr: PutRes) -> WmiError {
+/// `step` names the stage that the argument failed in, for the error text.
+fn put_error(pr: PutRes, step: str) -> WmiError {
     if pr.hr == hr_not_found() { return WmiError.Input { code: 0xADE5, what: "${pr.name} - Not a input parameter." } }
     if pr.hr == hr_type_mismatch() { return WmiError.Input { code: 0x80041005, what: "Type mismatch" } }
+    if pr.hr == hr_disp_mismatch() || pr.hr == -2147352566 { return WmiError.Hr { step: step.clone(), code: pr.hr } }
     WmiError.Hr { step: "Put", code: pr.hr }
 }
 
@@ -426,12 +495,12 @@ fn invoke_work(svc: u64, class: str, path: str, method: str, args: Vec<Arg>, che
             rel(cls.obj)
             fail WmiError.Hr { step: "SpawnInstance", code: hs }
         }
-        let pr = put_args(inst, args, false)
+        let pr = put_args(inst, args, false, mode_call())
         if pr.hr < 0 {
             rel(inst)
             rel(insig)
             rel(cls.obj)
-            fail put_error(pr)
+            fail put_error(pr, "InParam")
         }
     }
     if check_only {
@@ -466,10 +535,10 @@ fn put_instance_work(svc: u64, class: str, path: str, create: bool, schema: bool
         if hs < 0 { fail WmiError.Hr { step: "SpawnInstance", code: hs } }
         inst = fresh
     }
-    let pr = put_args(inst, args, false)
+    let pr = put_args(inst, args, false, if create { mode_create() } else { mode_set() })
     if pr.hr < 0 {
         rel(inst)
-        fail put_error(pr)
+        fail put_error(pr, "Put")
     }
     // PutClass and PutInstance have the same ABI. Only create uses WBEM_FLAG_CREATE_ONLY.
     let hr = Vt.put_instance(slot(svc, if schema { 8 } else { 14 }), svc, inst, if create { 2 } else { 1 }, 0, 0)
@@ -540,31 +609,21 @@ pub layer wmicport.Wmi.Com: wmicport.Wmi needs { wmicport.Com, wmicport.Vt, std.
         let o = get_obj(Iface.raw(service), class)
         Iface.release(move service)
         chk("GetObject", o.hr)?
-        let pr = put_args(o.obj, args, true)
+        let pr = put_args(o.obj, args, true, mode_set())
         rel(o.obj)
-        if pr.hr < 0 { fail put_error(pr) }
+        if pr.hr < 0 { fail put_error(pr, "Put") }
         true
     }
 
-    fn write_result(message: str) -> bool {
-        try { std.sys.Stdio.write_out(message)? } catch { _ => { return false } }
-        true
-    }
+    fn write_result(message: str) -> bool { text_out(message) }
+    fn write_error(message: str) -> bool { text_err(message) }
     fn confirm(prompt: str) -> bool {
-        let input = Com.std_handle(-10)
         while true {
-            try { std.sys.Stdio.write_err_bytes(prompt)? } catch { _ => { return false } }
-            let answer: Vec<u16> = Vec.new()
-            while true {
-                let b: u8 = 0
-                let got: u32 = 0
-                if Com.read_byte(input, mut b, 1, mut got, 0) == 0 || got == 0 || b == 10 { break }
-                if answer.len() >= 4096 { return false }
-                answer.push(b.to_u16())
-            }
-            let reply = to_text(trim_ascii(answer)).trim().lower()
+            if !text_err(prompt) { return false }
+            let read = read_input_line()
+            let reply = if read.ok { to_text(trim_blanks(read.units.clone())).trim().lower() } else { "" }
             if reply != "?" { return reply == "y" }
-            try { std.sys.Stdio.write_err_bytes("Invalid XSL format (or) file name.\r\r\n")? } catch { _ => { return false } }
+            if !text_err("Invalid XSL format (or) file name.\r\r\n") { return false }
         }
         false
     }

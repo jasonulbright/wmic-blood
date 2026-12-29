@@ -33,6 +33,7 @@ pub service wmicport.Wmi {
     fn transform(xml: str, style: str, params: Vec<str>) -> Option<str>;
     fn schema(ns: str, class: str, methods: bool) -> Schema fails { WmiError };
     fn write_result(message: str) -> bool;
+    fn write_error(message: str) -> bool;
     fn confirm(prompt: str) -> bool;
     fn validate(ns: str, class: str, method: str, args: Vec<Arg>) -> bool fails { WmiError };
     fn object(ns: str, path: str) -> Row fails { WmiError };
@@ -129,6 +130,10 @@ pub layer wmicport.Wmi.Fake: wmicport.Wmi {
     fn write_result(message: str) -> bool {
         // For the stream test only, simulate a failed output on target two.
         !message.contains("BrokenOutput")
+    }
+    fn write_error(message: str) -> bool {
+        let _ = message
+        true
     }
     fn confirm(prompt: str) -> bool {
         assert !prompt.contains("MustNotReach")

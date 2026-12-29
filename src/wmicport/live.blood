@@ -130,7 +130,7 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
                 if key == "csv" || key == "table" || key == "list" || key == "value" { return fail_out(0xACB5, "Invalid XML content.") }
                 return style_error()
             }
-            c.modifiers[last.to_u64()].value = SwitchValue.Value { v: if file.contains(".") { first.value.clone() } else { wide(diagnostic_token(first.value.clone())) } }
+            c.modifiers[last.to_u64()].value = SwitchValue.Value { v: if file.contains(".") { first.value.clone() } else { wide(capture_fold(to_text(first.value.clone()))) } }
             let pos = first.next
             while pos < stage.len() {
                 if stage[pos] != 58 { return style_error() }
@@ -161,8 +161,7 @@ pub fn run_live(assets: str, line: str, computer: str, help_only: bool, sheets: 
         for table in after.clone() { item.out = translate_text(item.out.clone(), table.clone()) }
         n += 1
         if item.status != 0 || n == timing.count { return item }
-        std.sys.Stdio.write_out(item.out)?
-        std.sys.Stdio.write_err_bytes(item.err)?
+        if !text_out(item.out) || !text_err(item.err) { return fail_out(0x8007001D, "Output failed") }
     }
     result
 }

@@ -81,6 +81,8 @@ fn run_session(assets: str, fixtures: str, suite: str, mode: str, which: str, ve
             }
             let line = if mode == "process" { "wmic ${args}" } else { args.clone() }
             let o = run_command(wide(line), mode != "process", store.clone(), msgs.clone(), default_settings(), local.clone())
+            o.out = capture_fold(o.out.clone())
+            o.err = capture_fold(o.err.clone())
             if o.needs_provider {
                 provider += 1
             } else if o.status == want_status && o.out == want_out && o.err == want_err {
@@ -129,12 +131,18 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.I
                         std.sys.IoError { .. } => Live { status: 2, out: "", err: "io error\r\n" },
                         std.json.Bad { .. } => Live { status: 2, out: "", err: "json error\r\n" },
                     }
-                    std.sys.Stdio.write_out(r.out)?
-                    std.sys.Stdio.write_err_bytes(r.err)?
+                    let wrote = text_out(r.out) && text_err(r.err)
+                    if !wrote && r.status == 0 { Com.exit_process(0x8007001D) }
                     if r.status != 0 { Com.exit_process(r.status) }
                 }
             }
         }
+        return
+    }
+    if mode == "codepage" {
+        provide { std.Unsafe } { provide { wmicport.Com } {
+            std.sys.Stdio.write_out("oem ${Com.get_oem_cp()} acp ${Com.get_acp()}\n")?
+        } }
         return
     }
     if mode == "render" {
@@ -164,6 +172,8 @@ fn audit_batch(assets: str, path: str) needs { std.sys.Fs, std.sys.Stdio } fails
         let local = wide(jstr_or(jget(item.clone(), "node"), ""))
         let args = jstr_or(jget(item.clone(), "args"), "")
         let o = run_command(wide("wmic ${args}"), false, store.clone(), msgs.clone(), default_settings(), local)
+        o.out = capture_fold(o.out.clone())
+        o.err = capture_fold(o.err.clone())
         let status = if o.needs_provider { "provider" } else { "${o.status}" }
         std.sys.Stdio.write_out("${status} ${o.out.len()} ${o.err.len()}\n")?
         std.sys.Stdio.write_out(o.out)?
@@ -173,31 +183,24 @@ fn audit_batch(assets: str, path: str) needs { std.sys.Fs, std.sys.Stdio } fails
 
 /// Read one line at a time so confirmation prompts can consume the same input stream.
 fn run_shell(assets: str, computer: str, sheets: str) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
-    let input = Com.std_handle(-10)
     let state = default_settings()
     state.interactive = true
     let status: u32 = 0
+    let closed = false
     while true {
-        std.sys.Stdio.write_out("wmic:${to_text(state.role.clone())}>")?
-        let chars = std.bytes.Bytes.new()
-        while true {
-            let b: u8 = 0
-            let got: u32 = 0
-            if Com.read_byte(input, mut b, 1, mut got, 0) == 0 || got == 0 {
-                if chars.len() == 0 { return Live { status: status, out: "", err: "" } }
-                break
-            }
-            if b == 10 { break }
-            if b != 13 { chars.push_byte(b) }
-        }
-        let line = try { std.bytes.to_str(chars)?.trim() } catch { _ => { return fail_out(44005, "Invalid command.") } }
+        let _ = text_out("wmic:${to_text(state.role.clone())}>")
+        if closed { return Live { status: status, out: "", err: "" } }
+        let read = read_input_line()
+        if !read.ok { return Live { status: status, out: "", err: "" } }
+        if read.last { closed = true }
+        let line = to_text(trim_blanks(read.units.clone()))
         if line == "" {
-            std.sys.Stdio.write_err_bytes("\"/?\" for help, QUIT to Exit.\r\r\n")?
+            let _ = text_err("\"/?\" for help, QUIT to Exit.\r\r\n")
             continue
         }
         let result = run_live(assets, line, computer, false, sheets, state.clone())?
-        std.sys.Stdio.write_out(result.out)?
-        std.sys.Stdio.write_err_bytes(result.err)?
+        let _ = text_out(result.out)
+        let _ = text_err(result.err)
         status = result.status
         if status != 0 { continue }
         let cmd = try { parse_command(wide(line), true)? } catch { _ => { continue } }
@@ -205,7 +208,7 @@ fn run_shell(assets: str, computer: str, sheets: str) -> Live needs { wmicport.W
         let next = try { settings_for_command(state.clone(), cmd.clone())? } catch { _ => { continue } }
         if !eq_ic(next.role.clone(), "root\\cli") {
             status = 44129
-            std.sys.Stdio.write_err_bytes("Invalid Role.\r\r\n")?
+            let _ = text_err("Invalid Role.\r\r\n")
             continue
         }
         if has_mod(cmd.clone(), "node") || has_mod(cmd.clone(), "namespace") || has_mod(cmd.clone(), "role") { next.warm = false }

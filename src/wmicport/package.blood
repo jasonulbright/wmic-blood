@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     entry: "wmicport.main"
     ffi: Ffi {
-        symbols: ["CoInitializeEx", "CoInitializeSecurity", "CoCreateInstance", "CoSetProxyBlanket", "CoUninitialize", "SysAllocString", "SysFreeString", "SafeArrayGetLBound", "SafeArrayGetUBound", "SafeArrayGetElement", "SafeArrayCreateVector", "SafeArrayPutElement", "SafeArrayDestroy", "VariantClear", "GetCurrentProcessId", "ExitProcess", "GetWindowsDirectoryW", "GetLocalTime", "GetStdHandle", "ReadFile", "Sleep", "GetSystemDirectoryW", "_wspawnl", "@indirect"]
-        windows: Link { libs: ["ole32", "oleaut32"] }
+        symbols: ["CoInitializeEx", "CoInitializeSecurity", "CoCreateInstance", "CoSetProxyBlanket", "CoUninitialize", "SysAllocString", "SysFreeString", "SafeArrayGetLBound", "SafeArrayGetUBound", "SafeArrayGetElement", "SafeArrayCreateVector", "SafeArrayPutElement", "SafeArrayDestroy", "VariantClear", "VariantChangeType", "GetCurrentProcessId", "ExitProcess", "GetWindowsDirectoryW", "GetLocalTime", "GetStdHandle", "ReadFile", "GetOEMCP", "RegGetValueW", "GetACP", "WriteFile", "GetConsoleMode", "WriteConsoleW", "ReadConsoleW", "WideCharToMultiByte", "MultiByteToWideChar", "Sleep", "GetSystemDirectoryW", "_wspawnl", "@indirect"]
+        windows: Link { libs: ["ole32", "oleaut32", "advapi32"] }
     }
 }
