@@ -20,7 +20,7 @@ Updated 2026-12-28. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `1
 | Microsoft audit with staged stylesheets | 968 of 1,010 byte matches including retries and expected errors, 40 clock, echo or counter differences, one capture conflict and one script restriction | [19](docs/19-microsoft-parity.md) |
 | Native 25H2 verification and audit | 970/1,010 byte matches on the 26H2 differential, 39 timing or echo differences and one intentional script restriction. All 13 Microsoft checks passed. | [20](docs/20-native-wmic.md) |
 | Provider and shell replay | 2,154 of 2,278 exact, 123 changing readings and one blocked script. All 64 shell rows exact. | [21](docs/21-provider-shell.md) |
-| Interactive writes, large intervals and output parameter order | Both verbs stream per target. The interval conversion matches observed native wraparound. 22 unit tests passed. | [22](docs/22-native-timing.md) |
+| Interactive writes, large intervals and output parameter order | Both verbs stream per target. The interval conversion matches observed native wraparound. 23 unit tests passed. | [22](docs/22-native-timing.md) |
 
 All 1,036 selected provider-free checks pass. The [latest audit](docs/21-provider-shell.md) combines 1,191 matching captures with 1,023 provider and 64 shell replays on a native guest. Native Windows 11 build 26200.6584 resolves the SeeAlso and class association conflicts. Microsoft WMIC takes priority over Rust.
 

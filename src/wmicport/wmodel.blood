@@ -126,8 +126,14 @@ pub layer wmicport.Wmi.Fake: wmicport.Wmi {
         let _ = args
         true
     }
-    fn write_result(message: str) -> bool { let _ = message; true }
-    fn confirm(prompt: str) -> bool { let _ = prompt; false }
+    fn write_result(message: str) -> bool {
+        // For the stream test only, simulate a failed output on target two.
+        !message.contains("BrokenOutput")
+    }
+    fn confirm(prompt: str) -> bool {
+        assert !prompt.contains("MustNotReach")
+        prompt.contains("FirstWrite") || prompt.contains("BrokenOutput")
+    }
     fn object(ns: str, path: str) -> Row fails { WmiError } {
         let _ = ns
         let props: Vec<WProp> = Vec.new()
@@ -142,6 +148,14 @@ pub layer wmicport.Wmi.Fake: wmicport.Wmi {
             fail WmiError.Hr { step: "Next", code: -2147217392 }
         }
         let rows: Vec<Row> = Vec.new()
+        if wql == "SELECT __PATH FROM WriteProbe" {
+            for path in ["FirstWrite", "BrokenOutput", "MustNotReach"] {
+                let fields: Vec<WProp> = Vec.new()
+                fields.push(WProp { name: "__PATH", cim: 8, value: Value.Text { v: path.clone() } })
+                rows.push(Row { props: fields, xml: "", embedded: Vec.new() })
+            }
+            return rows
+        }
         let props: Vec<WProp> = Vec.new()
         props.push(WProp { name: "Caption", cim: 8, value: Value.Text { v: "Fake OS" } })
         props.push(WProp { name: "BuildNumber", cim: 8, value: Value.Text { v: "26100" } })
