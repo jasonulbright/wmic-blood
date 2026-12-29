@@ -65,3 +65,28 @@ test "real and array VARIANT conversion" {
         }
     }
 }
+
+test "scalar text follows OLE conversion" {
+    provide { std.Unsafe } {
+        provide { wmicport.Com } {
+            // uint32 and uint16 use VT_I4, so 2147483648 overflows. Native 25H2 gives 0x8002000A.
+            assert make_variant(19, "2147483647").ok
+            assert !make_variant(19, "2147483648").ok
+            assert !make_variant(18, "65536").ok
+            assert make_variant(18, "65535").ok
+            // Text that OLE accepts: blanks, a sign, a fraction and an exponent.
+            assert make_variant(3, " 7").ok
+            assert make_variant(3, "+3").ok
+            assert make_variant(3, "1.5").ok
+            assert make_variant(3, "1e3").ok
+            // Text that OLE rejects: words, hex and non-ASCII digits.
+            assert !make_variant(3, "x").ok
+            assert !make_variant(3, "0x10").ok
+            assert !make_variant(3, "\u{0661}").ok
+            assert !make_variant(3, "\u{FF11}").ok
+            assert make_variant(11, "TRUE").ok
+            assert !make_variant(11, "yes").ok
+            assert !make_variant(16, "128").ok
+        }
+    }
+}

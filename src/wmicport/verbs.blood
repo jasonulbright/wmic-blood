@@ -17,6 +17,8 @@ fn status_fallback(code: u32) -> str {
     else if code == 0x80041017 { "Invalid query" }
     else if code == 0x80041008 { "Invalid parameter" }
     else if code == 0x8004100C { "Not supported" }
+    else if code == 0x80020005 { "Type mismatch." }
+    else if code == 0x8002000A { "Out of present range." }
     else if code == 0x800706BA { "The RPC server is unavailable." }
     else { "Unknown error" }
 }
@@ -31,6 +33,7 @@ fn op_of(step: str, verb: Verb) -> str {
     else if step == "ExecMethod" { "method" }
     else if step == "PutInstance" || step == "Put" { if verb is .Create { "create" } else { "update" } }
     else if step == "SpawnInstance" { "create" }
+    else if step == "InParam" { "bind" }
     else if step == "DeleteInstance" { "delete" }
     else if step == "ConnectServer" { "connect" }
     else { "query" }
@@ -199,10 +202,7 @@ pub fn run_call(c: Command, ns: str, plan: Plan, store: AliasStore, settings: Se
         out.push("Method execution successful.${nls()}Out Parameters:\r\n${crlf(text)}\r\n")
         if interactive {
             // Emit this result before the next prompt on the same streams.
-            try {
-                std.sys.Stdio.write_out(out)?
-                std.sys.Stdio.write_err_bytes("\r\n")?
-            } catch { _ => { return fail_out(0x80070005, "Output failed") } }
+            if !Wmi.write_result(out) || !Wmi.write_error("\r\n") { return fail_out(0x80070005, "Output failed") }
             out = ""
         } else { err.push("\r\n") }
     }

@@ -30,5 +30,6 @@ Date: 2026-12-26. Question: translate adamgell/wmic (the Rust WMIC replacement) 
 | 22 | [Native timing](22-native-timing.md) | Multi-target write confirmations, DWORD repeat intervals and method ordering |
 | 23 | [Native class changes and FlushDns](23-native-effects.md) | Isolated live schema changes and DNS cache effects |
 | 24 | [Multi-adapter FlushDns](24-multi-adapter.md) | Native child process counts, cache effects and isolated class confirmations |
+| 25 | [Object arguments and encoding](25-embedded-objects-encoding.md) | Object-typed arguments, OLE scalar conversion, OEM code pages and shell input lines on native 25H2 |
 
 Method for reports 01 to 06: five parallel readers over cloned copies of both repositories, then a synthesis. Reports 07 to 12 are measurements from builds and runs in this repository (see `../STATUS.md`).

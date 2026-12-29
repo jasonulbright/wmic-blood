@@ -9,14 +9,19 @@ pub struct Outcome { status: u32, out: str, err: str, needs_provider: bool }
 fn emit_err(text: str, status: u32) -> Outcome { Outcome { status: status, out: "", err: text.clone(), needs_provider: false } }
 
 // English WMIC console best-fit substitutions apply only when displaying a token.
-fn diagnostic_token(token: Vec<u16>) -> str {
-    let text: Vec<u16> = Vec.new()
-    for u in token {
-        if u >= 0xFF01 && u <= 0xFF5E { text.push(u - 0xFEE0) }
-        else if u == 0xAD { text.push(45) }
-        else { text.push(u) }
+fn diagnostic_token(token: Vec<u16>) -> str { to_text(token) }
+
+/// The recorded captures went through the 437 OEM code page, which folds the fullwidth forms and the soft hyphen.
+/// The live output gets the same folding from the real code page conversion (`write_text`). The capture
+/// comparisons run without a conversion, so they apply this folding to the text first.
+pub fn capture_fold(text: str) -> str {
+    let out: Vec<u16> = Vec.new()
+    for u in wide(text) {
+        if u >= 0xFF01 && u <= 0xFF5E { out.push(u - 0xFEE0) }
+        else if u == 0xAD { out.push(45) }
+        else { out.push(u) }
     }
-    to_text(text)
+    to_text(out)
 }
 
 fn diag(message: str, has_token: bool, token: Vec<u16>) -> str {

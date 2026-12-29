@@ -1,0 +1,180 @@
+namespace wmicport
+
+// Console and redirected text. WMIC writes redirected output in the system OEM code page and reads redirected
+// input the same way. It ignores the console code page: with chcp 437, 850, 1252, 932 and 65001 active, 25H2
+// build 26200.6584 still wrote the OEM bytes. A console handle gets UTF-16 directly.
+
+/// The system OEM code page. The UTF-8 manifest of this executable makes GetOEMCP and CP_OEMCP answer 65001, so the
+/// value comes from the same registry setting that WMIC's own conversions follow.
+fn cp_oem() -> u32 needs { wmicport.Com } {
+    let data: [u16; 32] = [0; 32]
+    let size: u32 = 64
+    let hr = Com.reg_get(0x80000002, wide_z("SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage"), wide_z("OEMCP"), 2, 0, mut data, mut size)
+    if hr != 0 { return 437 }
+    let n: u32 = 0
+    let i: u64 = 0
+    while i < 32 && data[i] >= 48 && data[i] <= 57 { n = n * 10 + (data[i] - 48).to_u32(); i += 1 }
+    if n == 0 { 437 } else { n }
+}
+
+fn wide_z(s: str) -> Vec<u16> {
+    let w = std.utf16.utf8_to_utf16(s)
+    w.push(0)
+    w
+}
+
+fn is_console(handle: u64) -> bool needs { wmicport.Com } {
+    let mode: u32 = 0
+    Com.console_mode(handle, mut mode) != 0
+}
+
+/// Writes `text` to standard output (`which` -11) or standard error (-12). False when the write fails.
+pub fn write_text(which: i32, text: str) -> bool needs { wmicport.Com } {
+    let handle = Com.std_handle(which)
+    let units = std.utf16.utf8_to_utf16(text)
+    let console = is_console(handle)
+    let wide_block: [u16; 1024] = [0; 1024]
+    let byte_block: [u8; 4096] = [0; 4096]
+    let at: u64 = 0
+    while at < units.len() {
+        let n: u64 = units.len() - at
+        if n > 1024 { n = 1024 }
+        // Never split a surrogate pair between two conversions.
+        if n == 1024 && units[at + n - 1] >= 0xD800 && units[at + n - 1] < 0xDC00 { n -= 1 }
+        let i: u64 = 0
+        while i < n { wide_block[i] = units[at + i]; i += 1 }
+        let written: u32 = 0
+        if console {
+            if Com.write_console(handle, wide_block, n.to_u32(), mut written, 0) == 0 { return false }
+        } else {
+            let m = Com.wide_to_multi(cp_oem(), 0, wide_block, n.to_i32(), mut byte_block, 4096, 0, 0)
+            if m <= 0 { return false }
+            if Com.write_file(handle, byte_block, m.to_u32(), mut written, 0) == 0 { return false }
+        }
+        at += n
+    }
+    true
+}
+
+pub fn text_out(text: str) -> bool needs { wmicport.Com } { write_text(-11, text) }
+
+pub fn text_err(text: str) -> bool needs { wmicport.Com } { write_text(-12, text) }
+
+/// One line of input. `ok` is false at the end of input. `last` is true after a Ctrl+Z ended the line.
+pub struct InputLine { ok: bool, units: Vec<u16>, last: bool }
+
+fn no_line() -> InputLine { InputLine { ok: false, units: Vec.new(), last: false } }
+
+/// Reads one line of input without its line end. A console gives UTF-16 and Ctrl+Z at the start of a line ends the input.
+/// Redirected input follows the C runtime text mode that WMIC reads with: CR before LF is dropped and a lone CR
+/// stays, Ctrl+Z ends the input, a line holds at most 4093 characters counting its LF (the rest becomes the next
+/// line), and the text stops at a NUL. The bytes use the OEM code page. Measured on 25H2 build 26200.6584.
+pub fn read_input_line() -> InputLine needs { wmicport.Com } {
+    let handle = Com.std_handle(-10)
+    if is_console(handle) {
+        let out: Vec<u16> = Vec.new()
+        let block: [u16; 512] = [0; 512]
+        while true {
+            let got: u32 = 0
+            if Com.read_console(handle, mut block, 512, mut got, 0) == 0 { return no_line() }
+            if got == 0 { break }
+            let i: u64 = 0
+            while i < got.to_u64() { out.push(block[i]); i += 1 }
+            if out[out.len() - 1] == 10 { break }
+        }
+        if out.len() == 0 || out[0] == 26 { return no_line() }
+        let end = out.len()
+        while end > 0 && (out[end - 1] == 10 || out[end - 1] == 13) { end -= 1 }
+        return InputLine { ok: true, units: out.slice(0, end), last: false }
+    }
+    let bytes: Vec<u8> = Vec.new()
+    let received = false
+    let last = false
+    let ended = false
+    let carry = false
+    let carried: u8 = 0
+    while bytes.len() < 4093 && !ended {
+        let b: u8 = 0
+        if carry {
+            b = carried
+            carry = false
+        } else {
+            let got: u32 = 0
+            if Com.read_byte(handle, mut b, 1, mut got, 0) == 0 || got == 0 { break }
+        }
+        received = true
+        if b == 26 { last = true; break }
+        if b == 13 {
+            let c: u8 = 0
+            let got: u32 = 0
+            if Com.read_byte(handle, mut c, 1, mut got, 0) == 0 || got == 0 {
+                bytes.push(13)
+                break
+            }
+            if c == 10 { ended = true; continue }
+            bytes.push(13)
+            carry = true
+            carried = c
+            continue
+        }
+        if b == 10 { ended = true; continue }
+        bytes.push(b)
+    }
+    if !received || (last && bytes.len() == 0) { return no_line() }
+    let result: Vec<u16> = Vec.new()
+    let at: u64 = 0
+    // A line is decoded in pieces of at most 2048 bytes. Backtrack so a piece never ends inside a double-byte character.
+    let source: [u8; 2048] = [0; 2048]
+    let target: [u16; 2048] = [0; 2048]
+    while at < bytes.len() {
+        let n: u64 = bytes.len() - at
+        if n > 2048 { n = 2048 }
+        let i: u64 = 0
+        while i < n { source[i] = bytes[at + i]; i += 1 }
+        if n == 2048 { n = whole_characters(source, n) }
+        let m = Com.multi_to_wide(cp_oem(), 0, source, n.to_i32(), mut target, 2048)
+        if m <= 0 { break }
+        i = 0
+        while i < m.to_u64() { result.push(target[i]); i += 1 }
+        at += n
+    }
+    let cut = result.len()
+    let k: u64 = 0
+    while k < result.len() { if result[k] == 0 { cut = k; break }; k += 1 }
+    InputLine { ok: true, units: result.slice(0, cut), last: last }
+}
+
+/// The length of the longest prefix that does not end with a lead byte of the OEM code page.
+fn whole_characters(block: [u8; 2048], n: u64) -> u64 needs { wmicport.Com } {
+    let probe: [u16; 2048] = [0; 2048]
+    // Converting with MB_ERR_INVALID_CHARS (8) fails for a split character; drop up to three trailing bytes.
+    let keep = n
+    let tries: u64 = 0
+    while tries < 4 && keep > 0 {
+        let m = Com.multi_to_wide(cp_oem(), 8, block, keep.to_i32(), mut probe, 2048)
+        if m > 0 { return keep }
+        keep -= 1
+        tries += 1
+    }
+    n
+}
+
+/// WMIC trims only blanks and tabs from an input line. A lone CR stays and counts as text.
+pub fn trim_blanks(v: Vec<u16>) -> Vec<u16> {
+    let a: u64 = 0
+    while a < v.len() && (v[a] == 32 || v[a] == 9) { a += 1 }
+    let b = v.len()
+    while b > a && (v[b - 1] == 32 || v[b - 1] == 9) { b -= 1 }
+    v.slice(a, b)
+}
+
+test "console text helpers" {
+    provide { std.Unsafe } {
+        provide { wmicport.Com } {
+            let kept = trim_blanks(std.utf16.utf8_to_utf16(" \tos\r \t"))
+            assert kept.len() == 3 && kept[2] == 13
+            assert trim_blanks(Vec.new()).len() == 0
+            assert cp_oem() > 0
+        }
+    }
+}

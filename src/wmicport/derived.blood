@@ -22,9 +22,9 @@ fn derived(ns: str, plan: Plan, v: AVerb, aliases_json: std.json.Value, store: A
     for path in paths {
         if flush {
             // The child inherits stdout. Emit the opening line before spawning it.
-            try { std.sys.Stdio.write_out("\r\n")? } catch { _ => { return fail_out(0x8007001D, "Output failed") } }
+            if !text_out("\r\n") { return fail_out(0x8007001D, "Output failed") }
             result.status = flush_dns()
-            try { std.sys.Stdio.write_out("\r\n")? } catch { _ => { return fail_out(0x8007001D, "Output failed") } }
+            if !text_out("\r\n") { return fail_out(0x8007001D, "Output failed") }
         } else if v.derivation.lower().starts_with("wmic ") || v.derivation.lower().starts_with("wmic.exe ") {
             let expanded = v.derivation.replace("#__PATH", path.clone())
             if expanded.contains("#") {
