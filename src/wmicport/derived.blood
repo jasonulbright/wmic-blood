@@ -17,9 +17,14 @@ fn flush_dns() -> u32 needs { wmicport.Com } {
 fn derived(ns: str, plan: Plan, v: AVerb, aliases_json: std.json.Value, store: AliasStore, computer: str) -> Live needs { wmicport.Wmi, wmicport.Com, std.sys.Stdio } {
     let paths = try { select_paths(ns, plan.clone())? } catch { e => { return werr(e.clone(), Verb.Call, plan.class.clone(), "", "", "") } }
     let result = Live { status: 0, out: "", err: "" }
+    let flush = v.derivation.lower() == "ipconfig /flushdns" && v.name.lower() == "flushdns" && plan.class.lower() == "win32_networkadapterconfiguration"
+    if flush && paths.len() == 0 { return Live { status: 0, out: "No Instance(s) Available.\r\r\n", err: "" } }
     for path in paths {
-        if v.derivation.lower() == "ipconfig /flushdns" && v.name.lower() == "flushdns" && plan.class.lower() == "win32_networkadapterconfiguration" {
+        if flush {
+            // The child inherits stdout. Emit the opening line before spawning it.
+            try { std.sys.Stdio.write_out("\r\n")? } catch { _ => { return fail_out(0x8007001D, "Output failed") } }
             result.status = flush_dns()
+            try { std.sys.Stdio.write_out("\r\n")? } catch { _ => { return fail_out(0x8007001D, "Output failed") } }
         } else if v.derivation.lower().starts_with("wmic ") || v.derivation.lower().starts_with("wmic.exe ") {
             let expanded = v.derivation.replace("#__PATH", path.clone())
             if expanded.contains("#") {

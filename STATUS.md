@@ -21,12 +21,13 @@ Updated 2026-12-28. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `1
 | Native 25H2 verification and audit | 970/1,010 byte matches on the 26H2 differential, 39 timing or echo differences and one intentional script restriction. All 13 Microsoft checks passed. | [20](docs/20-native-wmic.md) |
 | Provider and shell replay | 2,154 of 2,278 exact, 123 changing readings and one blocked script. All 64 shell rows exact. | [21](docs/21-provider-shell.md) |
 | Interactive writes, large intervals and output parameter order | Both verbs stream per target. The interval conversion matches observed native wraparound. 23 unit tests passed. | [22](docs/22-native-timing.md) |
+| Live class updates, class deletion and FlushDns | 6 class commands and 2 adapter selections matched status, both output streams and independently measured effects on native 25H2. | [23](docs/23-native-effects.md) |
 
-All 1,036 selected provider-free checks pass. The [latest audit](docs/21-provider-shell.md) combines 1,191 matching captures with 1,023 provider and 64 shell replays on a native guest. Native Windows 11 build 26200.6584 resolves the SeeAlso and class association conflicts. Microsoft WMIC takes priority over Rust.
+All 1,036 selected provider-free checks pass. The [inventory](docs/21-provider-shell.md) combines 1,191 matching captures with 1,023 provider and 64 shell replays on a native guest. Native Windows 11 build 26200.6584 resolves the SeeAlso and class association conflicts. Microsoft WMIC takes priority over Rust.
 
 ## Remaining work
 
-- Live success tests for schema changes, live DNS cache flush, embedded object arguments and console input outside UTF-8.
+- Embedded object arguments, console input outside UTF-8 and broader coverage of schema types and provider-backed classes.
 - Tracing beyond the tested alias, method and query paths, interactive credential prompts, console encoding and remote node lists.
 - Arbitrary format chains, HTML sort parameters and nested object arrays. Custom XSLT is limited to local stylesheets without scripts or imports.
 - Exact float output, remote nodes, unbounded `/EVERY` and output redirection.
