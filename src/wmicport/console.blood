@@ -104,7 +104,6 @@ pub fn read_input_line() -> InputLine needs { wmicport.Com } {
         }
         received = true
         if b == 26 { last = true; break }
-        if b == 13 && bytes.len() + 1 >= 4093 { bytes.push(13); break }
         if b == 13 {
             let c: u8 = 0
             let got: u32 = 0
@@ -114,6 +113,8 @@ pub fn read_input_line() -> InputLine needs { wmicport.Com } {
             }
             if c == 10 { ended = true; continue }
             bytes.push(13)
+            // A pipe cannot unread. At the cap the peeked byte joins this line, one byte over native, instead of being lost.
+            if bytes.len() >= 4093 { bytes.push(c); break }
             carry = true
             carried = c
             continue
