@@ -34,7 +34,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Live comparison failed' }
 if ($Audit) {
     & cargo build --locked --manifest-path "$ref\Cargo.toml"
     if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
-    foreach ($script in 'parity.py', 'audit.py', 'audit-reads.py') {
+    $scripts = @('parity.py', 'audit.py', 'audit-reads.py')
+    if (Test-Path "$root/.ref/paired/*.jsonl") {
+        $scripts += 'check-timing.py'
+    } else {
+        'Native timing checks deferred without paired guest captures.'
+    }
+    foreach ($script in $scripts) {
         & py -B "$PSScriptRoot\$script"
         if ($LASTEXITCODE -ne 0) { throw "$script failed" }
     }

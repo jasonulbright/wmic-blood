@@ -26,6 +26,18 @@ fn switch_number(raw: Vec<u16>) -> Option<u64> {
     .Some(n)
 }
 
+// Native WMIC converts seconds to milliseconds modulo 2^32 before sleeping.
+fn interval_ms(seconds: u64) -> u32 {
+    ((seconds * 1000) % 4294967296).to_u32()
+}
+
+test "EVERY follows the native DWORD millisecond boundary" {
+    assert interval_ms(4294967) == 4294967000
+    assert interval_ms(4294968) == 704
+    assert interval_ms(4294969) == 1704
+    assert interval_ms(536870912) == 0
+}
+
 fn schedule(c: Command) -> Schedule fails { ParseError } {
     let out = Schedule { seconds: 0, count: 1 }
     let follows = false

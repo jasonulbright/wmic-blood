@@ -197,3 +197,23 @@ test "a shared method parameter appears once with both directions" {
     assert args.len() == 1
     assert parameter_text(args[0].clone()) == "[IN/OUT]Name(string)"
 }
+
+test "output-only parameters insert at successive one-based name ranks" {
+    let ins: Vec<AProp> = Vec.new()
+    let outs: Vec<AProp> = Vec.new()
+    for name in ["G", "E", "A", "F", "C", "Z", "D", "B"] {
+        let q: Vec<AQual> = Vec.new()
+        q.push(AQual { name: "CIMTYPE", first: .Some("string") })
+        let p = AProp { description: "", name: name.clone(), derivation: "", quals: q }
+        if name == "B" || name == "D" || name == "Z" { outs.push(p) } else { ins.push(p) }
+    }
+    // Start with A C E F G. Insert B at index 2, D at 4, and append Z.
+    let args = signature(ins, outs)
+    assert args.len() == 8
+    let i: u64 = 0
+    for expected in ["[IN ]A(string)", "[IN ]C(string)", "[OUT]B(string)", "[IN ]E(string)",
+                     "[OUT]D(string)", "[IN ]F(string)", "[IN ]G(string)", "[OUT]Z(string)"] {
+        assert parameter_text(args[i].clone()) == expected
+        i += 1
+    }
+}

@@ -51,6 +51,8 @@ py -B tools/paired.py
 pwsh tools/test-all.ps1 -Audit -Real
 ```
 
+For the current full suite, also run the [timing probes](22-native-timing.md) before the replay.
+
 The paired checks reject stale Blood binaries by SHA-256, missing or duplicate IDs, timeouts and unexpected differences. Recopy the rebuilt executable and rerun both Blood groups after code changes. Use the same guest and assets for both engines. Keep raw streams and private fixture material under ignored directories. The combined report is `out/audit.json`. The two group reports identify differing streams separately.
 
 ## Authority

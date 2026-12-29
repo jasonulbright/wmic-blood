@@ -245,7 +245,11 @@ pub fn run_write(c: Command, ns: str, plan: Plan, interactive: bool) -> Live nee
         let done = try {
             if verb is .Delete { Wmi.delete_instance(ns, if plan.class_mode { plan.class.clone() } else { p.clone() }, plan.class_mode)? } else { Wmi.put_instance(ns, plan.class.clone(), p.clone(), false, plan.class_mode, args.clone())? }
         } catch { e => { return werr(e.clone(), verb.clone(), p.clone(), "", out.clone(), "") } }
-        out.push(op_done(verb.clone(), p.clone(), interactive))
+        let message = op_done(verb.clone(), p.clone(), interactive)
+        if interactive {
+            // The previous result must be visible while the next prompt waits.
+            if !Wmi.write_result(message) { return fail_out(0x80070005, "Output failed") }
+        } else { out.push(message) }
     }
     Live { status: 0, out: out, err: "" }
 }
