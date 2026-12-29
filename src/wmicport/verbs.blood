@@ -40,7 +40,17 @@ fn op_start(verb: Verb, path: str) -> str {
     if verb is .Set { "Updating property(s) of '${path}'${nls()}" } else { "Deleting instance ${path}${nls()}" }
 }
 
-fn op_done(verb: Verb, path: str, interactive: bool) -> str {
+fn write_prompt(verb: Verb, path: str, class: str, schema: bool) -> str {
+    let action = if verb is .Delete { "Delete" } else { "Update property(s) of" }
+    if schema {
+        let target = if verb is .Delete { class } else { path }
+        return "${action} '${target}' (Y/N)?"
+    }
+    "${action} '${path}' (Y/N/?)? "
+}
+
+fn op_done(verb: Verb, path: str, interactive: bool, schema: bool) -> str {
+    if schema && verb is .Delete { return "Class deletion successful.${nls()}" }
     let out = ""
     if !interactive || verb is .Delete { out.push(op_start(verb, path)) }
     out.push(if verb is .Set { "Property(s) update successful.${nls()}" } else { "Instance deletion successful.${nls()}" })
@@ -239,13 +249,12 @@ pub fn run_write(c: Command, ns: str, plan: Plan, interactive: bool) -> Live nee
     let out = ""
     for p in paths {
         if interactive {
-            let action = if verb is .Delete { "Delete" } else { "Update property(s) of" }
-            if !Wmi.confirm("${action} '${p}' (Y/N/?)? ") { continue }
+            if !Wmi.confirm(write_prompt(verb.clone(), p.clone(), plan.class.clone(), plan.class_mode)) { continue }
         }
         let done = try {
             if verb is .Delete { Wmi.delete_instance(ns, if plan.class_mode { plan.class.clone() } else { p.clone() }, plan.class_mode)? } else { Wmi.put_instance(ns, plan.class.clone(), p.clone(), false, plan.class_mode, args.clone())? }
         } catch { e => { return werr(e.clone(), verb.clone(), p.clone(), "", out.clone(), "") } }
-        let message = op_done(verb.clone(), p.clone(), interactive)
+        let message = op_done(verb.clone(), p.clone(), interactive, plan.class_mode)
         if interactive {
             // The previous result must be visible while the next prompt waits.
             if !Wmi.write_result(message) { return fail_out(0x8007001D, "Output failed") }
@@ -261,7 +270,13 @@ test "class operations use a single schema target" {
             let c = try { parse_command(wide(line), false)? } catch { _ => { assert false; return } }
             let r = run_write(c.clone(), "", plan.clone(), false)
             assert r.status == 0
-            assert r.out == op_done(c.verb.clone(), "Fake", false)
+            if c.verb is .Delete {
+                assert r.out == "Class deletion successful.\r\r\n"
+                assert write_prompt(Verb.Delete, "path", "Fake", true) == "Delete 'Fake' (Y/N)?"
+            } else {
+                assert r.out == "Updating property(s) of 'Fake'\r\r\nProperty(s) update successful.\r\r\n"
+                assert write_prompt(Verb.Set, "path", "Fake", true) == "Update property(s) of 'path' (Y/N)?"
+            }
         }
     }
 }

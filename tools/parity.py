@@ -41,6 +41,8 @@ def native_result(line, actual):
     # Windows 11 Enterprise Evaluation 26200.6584. Replace only the source and
     # related system names. All other markup, spaces and newlines must match.
     host = os.environ["COMPUTERNAME"].encode()
+    if line == 'nicconfig where "Index=0 AND Index=1" call FlushDns':
+        return actual == (0, b"No Instance(s) Available.\r\r\n", b"")
     if line == CLASS_ASSOC:
         code, out, err = actual
         digest = hashlib.sha256(out.replace(host, b"<HOST>")).hexdigest()
