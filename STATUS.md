@@ -22,6 +22,7 @@ Updated 2026-12-28. Blood v0.0.23, Windows x64. Reference: wmic-compat commit `1
 | Provider and shell replay | 2,154 of 2,278 exact, 123 changing readings and one blocked script. All 64 shell rows exact. | [21](docs/21-provider-shell.md) |
 | Interactive writes, large intervals and output parameter order | Both verbs stream per target. The interval conversion matches observed native wraparound. 23 unit tests passed. | [22](docs/22-native-timing.md) |
 | Live class updates, class deletion and FlushDns | 6 class commands and 2 adapter selections matched status, both output streams and independently measured effects on native 25H2. | [23](docs/23-native-effects.md) |
+| Two-adapter FlushDns and interactive schema confirmation | Zero, one and two launches verified. All nine live effect cases and 25 unit tests passed. | [24](docs/24-multi-adapter.md) |
 
 All 1,036 selected provider-free checks pass. The [inventory](docs/21-provider-shell.md) combines 1,191 matching captures with 1,023 provider and 64 shell replays on a native guest. Native Windows 11 build 26200.6584 resolves the SeeAlso and class association conflicts. Microsoft WMIC takes priority over Rust.
 
