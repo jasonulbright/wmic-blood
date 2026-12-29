@@ -291,3 +291,70 @@ test "interactive output failure stops before a third confirmation" {
         assert r.out == ""
     }
 }
+
+/// Check the ordering of the prompt, schema operation and streamed result
+/// independently of the returned buffers. Each test invocation starts at zero.
+service ConfirmationSteps {
+    fn advance(expected: u64);
+    fn count() -> u64;
+}
+
+layer ConfirmationSteps.Memory: ConfirmationSteps {
+    let step: std.cell.Cell<u64> = std.cell.Cell.new(0)
+    fn advance(expected: u64) {
+        assert step.get() == expected
+        step.set(expected + 1)
+    }
+    fn count() -> u64 { step.get() }
+}
+
+layer Wmi.ClassProbe(move accept: bool, move deleting: bool): Wmi needs { Wmi, ConfirmationSteps } {
+    fn object(ns: str, path: str) -> Row fails { WmiError } {
+        assert path == "Sample"
+        Wmi.object(ns, "root\\cimv2:Sample")?
+    }
+    fn confirm(prompt: str) -> bool {
+        ConfirmationSteps.advance(0)
+        if deleting { assert prompt == "Delete 'Sample' (Y/N)?" }
+        else { assert prompt == "Update property(s) of 'root\\cimv2:Sample' (Y/N)?" }
+        accept
+    }
+    fn put_instance(ns: str, class: str, path: str, create: bool, schema: bool, args: Vec<Arg>) -> bool fails { WmiError } {
+        assert accept && !deleting
+        ConfirmationSteps.advance(1)
+        assert schema && !create && class == "Sample" && path == "root\\cimv2:Sample"
+        assert args.len() == 1 && args[0].name == "Marker" && args[0].text == "changed"
+        true
+    }
+    fn delete_instance(ns: str, path: str, schema: bool) -> bool fails { WmiError } {
+        assert accept && deleting
+        ConfirmationSteps.advance(1)
+        assert schema && path == "Sample"
+        true
+    }
+    fn write_result(message: str) -> bool {
+        ConfirmationSteps.advance(2)
+        if deleting { assert message == "Class deletion successful.\r\r\n" }
+        else { assert message == "Property(s) update successful.\r\r\n" }
+        true
+    }
+    ..
+}
+
+fn check_class_answer(line: str, accept: bool, deleting: bool) {
+    provide { Wmi.Fake, ConfirmationSteps.Memory, Wmi.ClassProbe(accept, deleting) } {
+        let plan = Plan { class: "Sample", class_mode: true, has_path: false, path: "", selector: "", from_alias: false, def_idx: -1 }
+        let c = try { parse_command(wide(line), false)? } catch { _ => { assert false; return } }
+        let r = run_write(c, "", plan, true)
+        assert r.status == 0 && r.out == "" && r.err == ""
+        assert ConfirmationSteps.count() == (if accept { 3 } else { 1 })
+    }
+}
+
+test "interactive class SET prompts with path and only writes on yes" {
+    for answer in [false, true] { check_class_answer("wmic class Sample set Marker=changed", answer, false) }
+}
+
+test "interactive class DELETE prompts with class name and only deletes on yes" {
+    for answer in [false, true] { check_class_answer("wmic class Sample delete", answer, true) }
+}

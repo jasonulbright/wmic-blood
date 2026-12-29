@@ -28,6 +28,8 @@ Native SET prompts show the full object path. DELETE prompts show the class name
 - Capture the process status and both redirected byte streams. Compare these separately from the independently measured effects. A success message alone cannot establish a successful write or cache flush.
 ## Reproduction
 
+[Report 24](24-multi-adapter.md) extends this procedure to two active private interfaces and a third DNS case. Use that setup for current runs.
+
 Use a fresh, disposable guest with the build, computer name, assets and native binary from report 21. Attach only private switches. The HomeLab guest has two interfaces. Select the test interface by its lab address 192.168.231.15, then look up the WMI adapter index. Use the built-in Administrator over PowerShell Direct. The test needs exclusive use of UDP port 53 on IPv4 loopback. The selected interface in this lab uses the static IPv4 resolver 192.168.231.1. The probe rejects other settings.
 
 Run this block inside the engine loop from [report 21](21-provider-shell.md), before the [timing](22-native-timing.md) and transcript checks. Capture the Microsoft runs immediately after provisioning, before servicing can remove WMIC. Run both engines on the same guest.

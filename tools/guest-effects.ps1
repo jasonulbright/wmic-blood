@@ -11,7 +11,7 @@ if ($Engine -eq 'native' -and $binary -ne '7C7F386BB7C70263FD835DC58791B6DD73FC6
     throw 'Unexpected native build'
 }
 
-function Invoke-Effect([string]$Line, [string]$Reply = '') {
+function Invoke-Effect([string]$Line, [string]$Reply = '', $Watcher = $null) {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $exe
     $info.WorkingDirectory = 'C:\Replay'
@@ -31,9 +31,15 @@ function Invoke-Effect([string]$Line, [string]$Reply = '') {
         if (!$p.WaitForExit(15000)) { throw "Timed out running $Line" }
         $a.Wait()
         $b.Wait()
-        [ordered]@{line=$Line; reply=$Reply; code=$p.ExitCode
+        $resultRow = [ordered]@{line=$Line; reply=$Reply; code=$p.ExitCode
             stdout=[Convert]::ToBase64String($out.ToArray())
             stderr=[Convert]::ToBase64String($err.ToArray())}
+        if ($Watcher) {
+            # Allow asynchronous process-start events to arrive after the child exits.
+            Start-Sleep -Milliseconds 1000
+            $resultRow.launches = $Watcher.CountFor($p.Id)
+        }
+        $resultRow
     } finally {
         if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
         $p.Dispose()
@@ -47,6 +53,44 @@ $className = 'WmicBloodDisposable23'
 if (!('DisposableSchema23' -as [type])) {
     Add-Type -ReferencedAssemblies System.Management -TypeDefinition @"
 using System.Management;
+using System.Collections.Generic;
+
+// Count only ipconfig processes started by this invocation, directly or via cmd.
+public sealed class FlushWatch24 : System.IDisposable {
+    readonly ManagementEventWatcher watcher = new ManagementEventWatcher(
+        "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName='ipconfig.exe' OR ProcessName='cmd.exe'");
+    readonly Dictionary<int,int> commands = new Dictionary<int,int>();
+    readonly List<int> parents = new List<int>();
+    public FlushWatch24() {
+        watcher.EventArrived += OnStart;
+        try { watcher.Start(); } catch { watcher.Dispose(); throw; }
+    }
+    void OnStart(object sender, EventArrivedEventArgs e) {
+        using (var ev = e.NewEvent) {
+            int parent = System.Convert.ToInt32(ev["ParentProcessID"]);
+            lock (parents) {
+                if (string.Equals((string)ev["ProcessName"], "cmd.exe", System.StringComparison.OrdinalIgnoreCase))
+                    commands[System.Convert.ToInt32(ev["ProcessID"])] = parent;
+                else parents.Add(parent);
+            }
+        }
+    }
+    public int CountFor(int root) {
+        int count = 0;
+        lock (parents) {
+            foreach (int parent in parents) {
+                int ancestor;
+                if (parent == root || (commands.TryGetValue(parent, out ancestor) && ancestor == root))
+                    count++;
+            }
+        }
+        return count;
+    }
+    public void Dispose() {
+        try { watcher.Stop(); } finally { watcher.Dispose(); }
+    }
+}
+
 public static class DisposableSchema23 {
     const string path = @"root\cimv2:$className";
     public static void Create() {
@@ -151,6 +195,11 @@ function Test-DnsEffects {
     $configs = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "InterfaceIndex=$ifIndex")
     if ($configs.Count -ne 1) { throw 'Expected one adapter configuration' }
     $index = [uint32]$configs[0].Index
+    $other = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.ifIndex -ne $ifIndex })
+    if ($other.Count -ne 1) { throw 'Expected a second active private interface' }
+    $peer = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "InterfaceIndex=$($other[0].ifIndex)")
+    if ($peer.Count -ne 1 -or $peer[0].Index -eq $index) { throw 'Expected two distinct adapter indices' }
+    $otherIndex = [uint32]$peer[0].Index
     $original = Get-DnsClientServerAddress -InterfaceIndex $ifIndex -AddressFamily IPv4
     $servers = @($original.ServerAddresses)
     if ($servers.Count -ne 1 -or $servers[0] -ne '192.168.231.1') { throw 'Unexpected lab resolver' }
@@ -158,9 +207,18 @@ function Test-DnsEffects {
     try {
         $original | Set-DnsClientServerAddress -ServerAddresses '127.0.0.1'
         Add-CacheRecord
-        foreach ($filter in 'Index=0 AND Index=1',"Index=$index") {
+        foreach ($filter in 'Index=0 AND Index=1',"Index=$index","Index=$index OR Index=$otherIndex") {
+            $matchesFound = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter $filter)
+            if ($matchesFound.Count -eq 2) {
+                $record = 'wmic-' + [guid]::NewGuid().ToString('N') + '.test'
+                Add-CacheRecord
+            }
             if (!(Test-CacheRecord)) { throw 'Positive control lost' }
-            $row = Invoke-Effect "nicconfig where ""$filter"" call FlushDns"
+            $watcher = [FlushWatch24]::new()
+            try {
+                $row = Invoke-Effect "nicconfig where ""$filter"" call FlushDns" -Watcher $watcher
+            } finally { $watcher.Dispose() }
+            $row.selected = $matchesFound.Count
             $row.cached = Test-CacheRecord
             $row
         }
