@@ -1,10 +1,20 @@
 # wmic-blood
 
+![WMIC on Blood. A retro computer displays a command prompt inside a red drop.](docs/images/wmic-on-blood.jpg)
+
 A research port of the Windows WMIC command-line tool to the [Blood](https://blood-lang.org) programming language. The reference is [adamgell/wmic](https://github.com/adamgell/wmic) (`wmic-compat`, Rust). The reference output comes from Microsoft WMIC 10.0.26100.1.
 
 **Verdict of the research:** do not replace the shipping wmic with a Blood build. Blood is pre-alpha (v0.0.23), Windows support is experimental, and there is no x86 Windows target. The pure-logic part of wmic ports without a blocker, and this repository is the proof. See [docs/06-alternatives-and-recommendation.md](docs/06-alternatives-and-recommendation.md).
 
-This repository is private. The reference project has no license file, and its alias and help assets derive from Microsoft metadata. This repository does not copy them. `tools/fetch-reference.ps1` clones them into `.ref/`, which git ignores.
+## How close did Blood get?
+
+In the [report 25 audit](docs/25-embedded-objects-encoding.md#full-audit), **2,155 of 2,278 cases (94.6%)** matched Microsoft WMIC exactly. A match required the same exit status and identical bytes on both stdout and stderr. All 64 shell cases matched.
+
+![Each mark represents one of 123 differences. Timestamps account for 120, changing readings for two, and a blocked XSL script for one.](docs/images/audit-25.png)
+
+The clock explains 120 of the 123 differences. Two readings changed between runs. In the last case, WMIC ran a script in a stylesheet. Blood disables those scripts by design.
+
+The audit covers a fixed set of cases. [Separate input tests](docs/25-embedded-objects-encoding.md) found eight differences when a carriage return appeared inside a token. See [STATUS.md](STATUS.md) for coverage and limits.
 
 ## Where to look
 
@@ -17,6 +27,8 @@ This repository is private. The reference project has no license file, and its a
 | Scripts | [tools/](tools/) |
 
 ## Run it
+
+The reference project has no license file. Its alias and help assets come from Microsoft metadata. This repository excludes those assets. `tools/fetch-reference.ps1` clones the reference into `.ref/`, which Git ignores.
 
 1. Install the Blood toolchain (v0.0.23) to `C:\tools\blood`, or set `BLOOD_HOME` to the folder that holds `blood.exe`.
 2. Install Visual Studio C++ build tools (the linker). `tools/blood.ps1` loads `vcvars64.bat`.
